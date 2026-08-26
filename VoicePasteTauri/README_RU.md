@@ -4,7 +4,7 @@
 
 ## Установка
 
-Откройте [релиз v2.0.0](https://github.com/megamen32/voicepaste-fn/releases/tag/v2.0.0) и скачайте установщик для своей системы:
+Откройте [релиз v2.0.1](https://github.com/megamen32/voicepaste-fn/releases/tag/v2.0.1) и скачайте установщик для своей системы:
 
 - macOS — `.dmg`
 - Windows — `.msi` или `.exe`

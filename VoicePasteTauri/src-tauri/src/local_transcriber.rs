@@ -10,6 +10,8 @@ pub const DEFAULT_MODEL_FILENAME: &str = "ggml-base.bin";
 /// names so changing translations does not invalidate a user's config.
 pub const LOCAL_MODEL_WHISPER_BASE: &str = "whisper-base";
 pub const LOCAL_MODEL_PARAKEET_V3: &str = "parakeet-v3";
+pub const LOCAL_MODEL_FASTER_WHISPER_LARGE_V3: &str = "faster-whisper-large-v3";
+pub const LOCAL_MODEL_GIGAAM_V3_E2E_RNNT: &str = "gigaam-v3-e2e-rnnt";
 
 /// huggingface URL of the default `ggml-base` model (~140 MB). Used by the
 /// tray "Download local model" entry.
@@ -27,6 +29,59 @@ pub const PARAKEET_V3_MODEL_ARCHIVE_URL: &str =
 pub const PARAKEET_V3_MODEL_ARCHIVE_FILENAME: &str =
     "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
 pub const PARAKEET_V3_MODEL_DIR_NAME: &str = "parakeet-v3";
+
+const FASTER_WHISPER_LARGE_V3_DIR_NAME: &str = "faster-whisper-large-v3";
+const GIGAAM_V3_E2E_RNNT_DIR_NAME: &str = "gigaam-v3-e2e-rnnt";
+
+#[derive(Clone, Copy)]
+struct DownloadFile {
+    name: &'static str,
+    url: &'static str,
+}
+
+const FASTER_WHISPER_LARGE_V3_FILES: &[DownloadFile] = &[
+    DownloadFile {
+        name: "config.json",
+        url: "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/config.json",
+    },
+    DownloadFile {
+        name: "model.bin",
+        url: "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/model.bin",
+    },
+    DownloadFile {
+        name: "preprocessor_config.json",
+        url: "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/preprocessor_config.json",
+    },
+    DownloadFile {
+        name: "tokenizer.json",
+        url: "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/tokenizer.json",
+    },
+    DownloadFile {
+        name: "vocabulary.txt",
+        url: "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/vocabulary.txt",
+    },
+];
+
+const GIGAAM_V3_E2E_RNNT_FILES: &[DownloadFile] = &[
+    DownloadFile {
+        name: "v3_e2e_rnnt_encoder.onnx",
+        url:
+            "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_rnnt_encoder.onnx",
+    },
+    DownloadFile {
+        name: "v3_e2e_rnnt_decoder.onnx",
+        url:
+            "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_rnnt_decoder.onnx",
+    },
+    DownloadFile {
+        name: "v3_e2e_rnnt_joint.onnx",
+        url: "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_rnnt_joint.onnx",
+    },
+    DownloadFile {
+        name: "v3_e2e_rnnt_vocab.txt",
+        url: "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_rnnt_vocab.txt",
+    },
+];
 
 /// Resolve the directory where the model file should live.
 /// Creates the directory if it doesn't exist.
@@ -52,9 +107,8 @@ pub enum ModelStatus {
 
 /// Download the default whisper model with progress logging.
 ///
-/// Uses `curl` as a subprocess — no extra deps, streams stderr to the log
-/// so the user can see bytes received as it goes. The model is ~140 MB so
-/// we log a milestone every ~10 MB by watching the partial file size grow.
+/// Uses Rust's HTTP client so installation does not depend on a system `curl`
+/// binary. This matters for a packaged Windows build as well as macOS.
 ///
 /// This is a *best-effort, fire-and-forget* download: the caller is expected
 /// to spawn it on a background thread (the tray does this via
@@ -70,9 +124,7 @@ pub fn download_model_with_progress<F: FnMut(u64)>(
     dest: &Path,
     mut progress_cb: F,
 ) -> Result<(), String> {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::io::{Read, Write};
 
     if let Some(parent) = dest.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -84,76 +136,27 @@ pub fn download_model_with_progress<F: FnMut(u64)>(
             .unwrap_or("voicepaste-model")
     ));
 
-    // -s silent (no progress bar), -f fail on HTTP error,
-    // --create-dirs to be safe, -C - to resume if a .partial exists.
-    let mut child = Command::new("curl")
-        .args([
-            "-L", // follow redirects (huggingface redirects)
-            "-f", // fail on HTTP >= 400
-            "-s", // silence the progress bar
-            "--create-dirs",
-            "-C",
-            "-", // resume
-            "-o",
-            partial.to_str().unwrap_or("voicepaste-model.bin.partial"),
-            url,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn curl: {}", e))?;
-
-    // Drain curl's stderr on a side thread so it can't block on a full pipe.
-    // We log it at debug so the user can crank up RUST_LOG if they want to
-    // diagnose a flaky network.
-    let stderr_thread = child.stderr.take().map(|stderr| {
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                log::debug!("curl: {}", line);
-            }
-        })
-    });
-
-    // Poll partial file size for progress while curl runs.
-    let mut last_logged_mb: u64 = 0;
+    let mut response = reqwest::blocking::Client::new()
+        .get(url)
+        .send()
+        .and_then(|response| response.error_for_status())
+        .map_err(|e| format!("Failed to download model: {}", e))?;
+    let mut output = std::fs::File::create(&partial)
+        .map_err(|e| format!("Cannot create model download file: {}", e))?;
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut downloaded = 0_u64;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    if let Some(t) = stderr_thread {
-                        let _ = t.join();
-                    }
-                    return Err(format!(
-                        "curl exited with {} (partial file kept at {})",
-                        status,
-                        partial.display()
-                    ));
-                }
-                break;
-            }
-            Ok(None) => {
-                if let Ok(meta) = std::fs::metadata(&partial) {
-                    let bytes = meta.len();
-                    progress_cb(bytes);
-                    let mb = bytes / (1024 * 1024);
-                    if mb >= last_logged_mb + 10 {
-                        last_logged_mb = mb;
-                        log::info!("Downloading model: {} MB", mb);
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            Err(e) => {
-                if let Some(t) = stderr_thread {
-                    let _ = t.join();
-                }
-                return Err(format!("try_wait failed: {}", e));
-            }
+        let read = response
+            .read(&mut buffer)
+            .map_err(|e| format!("Failed while downloading model: {}", e))?;
+        if read == 0 {
+            break;
         }
-    }
-    if let Some(t) = stderr_thread {
-        let _ = t.join();
+        output
+            .write_all(&buffer[..read])
+            .map_err(|e| format!("Failed while saving model: {}", e))?;
+        downloaded += read as u64;
+        progress_cb(downloaded);
     }
 
     // Move .partial into place atomically.
@@ -173,41 +176,13 @@ pub fn download_model_with_progress<F: FnMut(u64)>(
 /// `None` and the caller treats total as "unknown" (still works, just no
 /// progress percentage).
 fn head_content_length(url: &str) -> Option<u64> {
-    use std::process::Command;
-    let output = Command::new("curl")
-        .args([
-            "-sIL",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code} %{size_download}",
-            url,
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let s = String::from_utf8(output.stdout).ok()?;
-    // Format: "<code> <size>" — for HEAD curl often reports size_download=0
-    // and the real length is in Content-Length header, so parse that next.
-    let _ = s; // value not directly usable; the header parse below handles it.
-    let header_output = Command::new("curl").args(["-sIL", url]).output().ok()?;
-    let header_text = String::from_utf8(header_output.stdout).ok()?;
-    for line in header_text.lines() {
-        if let Some(rest) = line.strip_prefix("Content-Length:") {
-            if let Ok(n) = rest.trim().parse::<u64>() {
-                return Some(n);
-            }
-        }
-        // HTTP/2 uses lowercase.
-        if let Some(rest) = line.strip_prefix("content-length:") {
-            if let Ok(n) = rest.trim().parse::<u64>() {
-                return Some(n);
-            }
-        }
-    }
-    None
+    reqwest::blocking::Client::new()
+        .head(url)
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .content_length()
 }
 
 /// Download the default whisper model to its canonical location, calling
@@ -232,6 +207,95 @@ pub fn download_default_model<F: FnMut(u64, Option<u64>)>(
         progress_cb(bytes, total);
     })?;
     Ok(dest)
+}
+
+pub fn is_command_model(model: &str) -> bool {
+    matches!(
+        model,
+        LOCAL_MODEL_PARAKEET_V3
+            | LOCAL_MODEL_FASTER_WHISPER_LARGE_V3
+            | LOCAL_MODEL_GIGAAM_V3_E2E_RNNT
+    )
+}
+
+pub fn command_model_dir(model: &str) -> Option<PathBuf> {
+    let name = match model {
+        LOCAL_MODEL_PARAKEET_V3 => PARAKEET_V3_MODEL_DIR_NAME,
+        LOCAL_MODEL_FASTER_WHISPER_LARGE_V3 => FASTER_WHISPER_LARGE_V3_DIR_NAME,
+        LOCAL_MODEL_GIGAAM_V3_E2E_RNNT => GIGAAM_V3_E2E_RNNT_DIR_NAME,
+        _ => return None,
+    };
+    Some(models_dir().join(name))
+}
+
+fn command_model_files(model: &str) -> Option<&'static [DownloadFile]> {
+    match model {
+        LOCAL_MODEL_FASTER_WHISPER_LARGE_V3 => Some(FASTER_WHISPER_LARGE_V3_FILES),
+        LOCAL_MODEL_GIGAAM_V3_E2E_RNNT => Some(GIGAAM_V3_E2E_RNNT_FILES),
+        _ => None,
+    }
+}
+
+fn contains_files(path: &Path, files: &[DownloadFile]) -> bool {
+    files.iter().all(|file| {
+        let candidate = path.join(file.name);
+        candidate.is_file()
+            && std::fs::metadata(candidate)
+                .map(|meta| meta.len() > 0)
+                .unwrap_or(false)
+    })
+}
+
+pub fn find_command_model_dir(model: &str) -> Option<PathBuf> {
+    if model == LOCAL_MODEL_PARAKEET_V3 {
+        return find_parakeet_model_dir();
+    }
+    let files = command_model_files(model)?;
+    let dir = command_model_dir(model)?;
+    contains_files(&dir, files).then_some(dir)
+}
+
+/// Download a multi-file model using the app's built-in HTTP client. Both
+/// supported formats are plain Hugging Face files, so no platform shell tools
+/// or Python installation are required to put the model on disk.
+pub fn download_command_model<F: FnMut(u64, Option<u64>)>(
+    model: &str,
+    mut progress_cb: F,
+) -> Result<PathBuf, String> {
+    if let Some(existing) = find_command_model_dir(model) {
+        return Ok(existing);
+    }
+    let files = command_model_files(model)
+        .ok_or_else(|| format!("Model '{}' is not a downloadable command model", model))?;
+    let destination =
+        command_model_dir(model).ok_or_else(|| format!("Unknown local model: {}", model))?;
+    std::fs::create_dir_all(&destination)
+        .map_err(|e| format!("Cannot create model directory: {}", e))?;
+
+    let totals: Vec<Option<u64>> = files
+        .iter()
+        .map(|file| head_content_length(file.url))
+        .collect();
+    let total = totals
+        .iter()
+        .copied()
+        .collect::<Option<Vec<_>>>()
+        .map(|values| values.into_iter().sum());
+    let mut completed = 0_u64;
+    for file in files {
+        let path = destination.join(file.name);
+        let expected = head_content_length(file.url);
+        download_model_with_progress(file.url, &path, |downloaded| {
+            progress_cb(completed + downloaded, total);
+        })?;
+        completed += std::fs::metadata(&path)
+            .map(|meta| meta.len())
+            .unwrap_or(expected.unwrap_or(0));
+    }
+    if !contains_files(&destination, files) {
+        return Err(format!("{} files were downloaded incompletely", model));
+    }
+    Ok(destination)
 }
 
 pub fn parakeet_model_dir() -> PathBuf {
@@ -330,19 +394,17 @@ pub fn download_parakeet_model<F: FnMut(u64, Option<u64>)>(
     std::fs::create_dir_all(&extraction_dir)
         .map_err(|e| format!("Cannot create Parakeet extraction directory: {}", e))?;
 
-    let status = std::process::Command::new("tar")
-        .args(["-xjf"])
-        .arg(&archive)
-        .args(["-C"])
-        .arg(&extraction_dir)
-        .status()
-        .map_err(|e| format!("Cannot start tar to unpack Parakeet v3: {}", e))?;
-    if !status.success() {
-        return Err(format!(
-            "tar failed while unpacking Parakeet v3: {}",
-            status
-        ));
-    }
+    // Keep model installation self-contained: macOS and current Windows both
+    // often include `tar`, but it is not an application dependency we can rely
+    // on. The Rust readers handle the `.tar.bz2` archive identically on every
+    // supported desktop platform.
+    let archive_file = std::fs::File::open(&archive)
+        .map_err(|e| format!("Cannot open Parakeet v3 archive: {}", e))?;
+    let decoder = bzip2::read::BzDecoder::new(std::io::BufReader::new(archive_file));
+    let mut unpacker = tar::Archive::new(decoder);
+    unpacker
+        .unpack(&extraction_dir)
+        .map_err(|e| format!("Cannot unpack Parakeet v3 archive: {}", e))?;
 
     let extracted = find_parakeet_directory(&extraction_dir, 3).ok_or_else(|| {
         "Parakeet archive did not contain encoder, decoder, joiner and tokens files".to_string()
@@ -380,10 +442,9 @@ impl LocalTranscriber {
     }
 
     /// Find the selected local model. Whisper models are native `.bin` files;
-    /// Parakeet is handled by the command provider and therefore has no file
-    /// path requirement here.
+    /// command models are resolved to directories by `find_command_model_dir`.
     pub fn find_model_for(model: &str) -> Option<std::path::PathBuf> {
-        if model == LOCAL_MODEL_PARAKEET_V3 {
+        if is_command_model(model) {
             return None;
         }
 
@@ -429,8 +490,8 @@ impl LocalTranscriber {
 
     /// Lightweight status for a selected provider.
     pub fn model_status_for(model: &str) -> ModelStatus {
-        if model == LOCAL_MODEL_PARAKEET_V3 {
-            return match find_parakeet_model_dir() {
+        if is_command_model(model) {
+            return match find_command_model_dir(model) {
                 Some(path) => ModelStatus::Present {
                     bytes: directory_size(&path),
                     path,
@@ -619,6 +680,29 @@ mod tests {
             assert!(path.exists());
             assert!(bytes > 0);
         }
+    }
+
+    #[test]
+    fn command_models_have_distinct_cross_platform_model_directories() {
+        let faster = command_model_dir(LOCAL_MODEL_FASTER_WHISPER_LARGE_V3).unwrap();
+        let gigaam = command_model_dir(LOCAL_MODEL_GIGAAM_V3_E2E_RNNT).unwrap();
+        assert!(is_command_model(LOCAL_MODEL_FASTER_WHISPER_LARGE_V3));
+        assert!(is_command_model(LOCAL_MODEL_GIGAAM_V3_E2E_RNNT));
+        assert_ne!(faster, gigaam);
+        assert_eq!(
+            faster.file_name().and_then(|name| name.to_str()),
+            Some(FASTER_WHISPER_LARGE_V3_DIR_NAME)
+        );
+        assert_eq!(
+            gigaam.file_name().and_then(|name| name.to_str()),
+            Some(GIGAAM_V3_E2E_RNNT_DIR_NAME)
+        );
+    }
+
+    #[test]
+    fn command_models_are_not_mistaken_for_whisper_bin_files() {
+        assert!(LocalTranscriber::find_model_for(LOCAL_MODEL_FASTER_WHISPER_LARGE_V3).is_none());
+        assert!(LocalTranscriber::find_model_for(LOCAL_MODEL_GIGAAM_V3_E2E_RNNT).is_none());
     }
 
     #[test]

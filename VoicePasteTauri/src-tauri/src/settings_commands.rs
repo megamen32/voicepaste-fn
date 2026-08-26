@@ -192,21 +192,30 @@ impl AutomationPatch {
     }
 }
 
-fn parakeet_command_configured(config: &AppConfig) -> bool {
+fn local_command_configured(config: &AppConfig, model: &str) -> bool {
     config
         .local_command
         .as_deref()
         .map(|command| !command.trim().is_empty())
+        .or_else(|| {
+            std::env::var("LOCAL_ASR_COMMAND")
+                .ok()
+                .map(|command| !command.trim().is_empty())
+        })
         .unwrap_or_else(|| {
-            std::env::var("PARAKEET_ASR_COMMAND")
+            (model == local_transcriber::LOCAL_MODEL_PARAKEET_V3)
+                .then(|| std::env::var("PARAKEET_ASR_COMMAND"))
+                .transpose()
+                .ok()
+                .flatten()
                 .map(|command| !command.trim().is_empty())
                 .unwrap_or(false)
         })
 }
 
 fn local_model_status(config: &AppConfig, model: &str) -> Value {
-    let runtime_configured = if model == local_transcriber::LOCAL_MODEL_PARAKEET_V3 {
-        parakeet_command_configured(config)
+    let runtime_configured = if local_transcriber::is_command_model(model) {
+        local_command_configured(config, model)
     } else {
         true
     };
@@ -241,7 +250,7 @@ fn local_engine_available(model: &str, config: &AppConfig) -> bool {
     if !local_model_is_ready(model) {
         return false;
     }
-    model != local_transcriber::LOCAL_MODEL_PARAKEET_V3 || parakeet_command_configured(config)
+    !local_transcriber::is_command_model(model) || local_command_configured(config, model)
 }
 
 fn detected_proxy_env() -> Vec<&'static str> {
@@ -298,6 +307,14 @@ pub fn get_settings() -> Result<Value, String> {
                 &config,
                 local_transcriber::LOCAL_MODEL_PARAKEET_V3,
             ),
+            local_transcriber::LOCAL_MODEL_FASTER_WHISPER_LARGE_V3: local_model_status(
+                &config,
+                local_transcriber::LOCAL_MODEL_FASTER_WHISPER_LARGE_V3,
+            ),
+            local_transcriber::LOCAL_MODEL_GIGAAM_V3_E2E_RNNT: local_model_status(
+                &config,
+                local_transcriber::LOCAL_MODEL_GIGAAM_V3_E2E_RNNT,
+            ),
         },
         "parakeet_model_url": local_transcriber::PARAKEET_V3_MODEL_URL,
         "parakeet_archive_url": local_transcriber::PARAKEET_V3_MODEL_ARCHIVE_URL,
@@ -342,6 +359,8 @@ pub fn save_settings(app: AppHandle<Wry>, patch: SettingsPatch) -> Result<Value,
         if ![
             local_transcriber::LOCAL_MODEL_WHISPER_BASE,
             local_transcriber::LOCAL_MODEL_PARAKEET_V3,
+            local_transcriber::LOCAL_MODEL_FASTER_WHISPER_LARGE_V3,
+            local_transcriber::LOCAL_MODEL_GIGAAM_V3_E2E_RNNT,
         ]
         .contains(&local_model)
         {
@@ -514,6 +533,8 @@ pub fn download_local_model(app: AppHandle<Wry>, model: Option<String>) -> Resul
     if ![
         local_transcriber::LOCAL_MODEL_WHISPER_BASE,
         local_transcriber::LOCAL_MODEL_PARAKEET_V3,
+        local_transcriber::LOCAL_MODEL_FASTER_WHISPER_LARGE_V3,
+        local_transcriber::LOCAL_MODEL_GIGAAM_V3_E2E_RNNT,
     ]
     .contains(&model.as_str())
     {
@@ -528,6 +549,16 @@ pub fn download_local_model(app: AppHandle<Wry>, model: Option<String>) -> Resul
         let model_for_event = model.clone();
         let result = if model == local_transcriber::LOCAL_MODEL_PARAKEET_V3 {
             local_transcriber::download_parakeet_model(|downloaded, total| {
+                let _ = app.emit(
+                    "local-model-progress",
+                    serde_json::json!({
+                        "state": "downloading", "model": model_for_event.clone(),
+                        "downloaded": downloaded, "total": total
+                    }),
+                );
+            })
+        } else if local_transcriber::is_command_model(&model) {
+            local_transcriber::download_command_model(&model, |downloaded, total| {
                 let _ = app.emit(
                     "local-model-progress",
                     serde_json::json!({

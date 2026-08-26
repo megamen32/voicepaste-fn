@@ -151,6 +151,20 @@
         setText($("parakeet-status"), !parakeetReady ? t("notDownloaded") : (parakeetRuntimeReady ? t("ready") : t("commandMissing")));
         $("parakeet-status").className = `badge ${parakeetReady ? "good" : ""}`;
         setText($("parakeet-runtime"), parakeetReady && !parakeetRuntimeReady ? t("commandMissing") : (parakeet.path || t("parakeetNote")));
+        [
+            ["faster-whisper-large-v3", "faster-whisper", "Configure the local runner command in Advanced after downloading."],
+            ["gigaam-v3-e2e-rnnt", "gigaam", "Configure an ONNX-compatible local runner in Advanced after downloading."],
+        ].forEach(([model, prefix, note]) => {
+            const status = statuses[model] || {};
+            const ready = status.model_ready === true;
+            const runtimeReady = status.runtime_configured === true;
+            setText($(`${prefix}-status`), !ready ? t("notDownloaded") : (runtimeReady ? t("ready") : t("commandMissing")));
+            $(`${prefix}-status`).className = `badge ${ready ? "good" : ""}`;
+            setText($(`${prefix}-runtime`), ready && !runtimeReady ? t("commandMissing") : (status.path || note));
+            $(`download-${prefix}`).hidden = ready;
+            $(`download-${prefix}`).disabled = state.downloadInProgress;
+            $(`select-${prefix}`).disabled = !ready || !runtimeReady;
+        });
         const nativeUnavailable = state.permissions && state.permissions.speech_recognition === false;
         setText($("native-status"), state.native_available ? t("ready") : (nativeUnavailable ? t("unavailable") : t("macOnly")));
         $("download-whisper").hidden = whisperReady;
@@ -158,7 +172,7 @@
         $("download-whisper").disabled = state.downloadInProgress;
         $("download-parakeet").disabled = state.downloadInProgress;
         $("use-whisper").disabled = !whisperReady;
-        $("select-parakeet").disabled = !parakeetReady;
+        $("select-parakeet").disabled = !parakeetReady || !parakeetRuntimeReady;
     }
 
     function renderPermissions() {
@@ -249,7 +263,7 @@
         const availability = {
             ...(state.engine_availability || {}),
             local: selectedLocalStatus.model_ready === true
-                && (state.local_model !== "parakeet-v3" || selectedLocalStatus.runtime_configured === true)
+                && selectedLocalStatus.runtime_configured !== false
         };
         ["remote", "local", "native"].forEach((engine) => {
             const checkbox = $(`engine-${engine}`);
@@ -471,10 +485,14 @@
         });
         $("download-whisper").addEventListener("click", () => downloadModel("whisper-base"));
         $("download-parakeet").addEventListener("click", () => downloadModel("parakeet-v3"));
+        $("download-faster-whisper").addEventListener("click", () => downloadModel("faster-whisper-large-v3"));
+        $("download-gigaam").addEventListener("click", () => downloadModel("gigaam-v3-e2e-rnnt"));
         $("use-whisper").addEventListener("click", () => selectLocalModel("whisper-base"));
         $("open-models-folder").addEventListener("click", () => invoke("open_models_folder"));
         $("open-parakeet").addEventListener("click", () => invoke("open_model_page"));
         $("select-parakeet").addEventListener("click", () => selectLocalModel("parakeet-v3"));
+        $("select-faster-whisper").addEventListener("click", () => selectLocalModel("faster-whisper-large-v3"));
+        $("select-gigaam").addEventListener("click", () => selectLocalModel("gigaam-v3-e2e-rnnt"));
         $("select-native").addEventListener("click", selectNative);
         $("clear-history").addEventListener("click", async () => { await invoke("clear_history"); await loadHistory(); });
         $("refresh-remote-models").addEventListener("click", refreshModels);
@@ -495,7 +513,15 @@
         }));
         await listen("local-model-progress", async (event) => {
             const progress = event.payload || {};
-            if (progress.state === "downloading") setText($(progress.model === "parakeet-v3" ? "parakeet-status" : "whisper-status"), `${t("downloading")} ${progress.total ? Math.round((progress.downloaded / progress.total) * 100) : ""}%`);
+            if (progress.state === "downloading") {
+                const statusId = {
+                    "whisper-base": "whisper-status",
+                    "parakeet-v3": "parakeet-status",
+                    "faster-whisper-large-v3": "faster-whisper-status",
+                    "gigaam-v3-e2e-rnnt": "gigaam-status",
+                }[progress.model];
+                if (statusId) setText($(statusId), `${t("downloading")} ${progress.total ? Math.round((progress.downloaded / progress.total) * 100) : ""}%`);
+            }
             if (progress.state === "ready") { state.downloadInProgress = false; await load(); }
             if (progress.state === "error") { state.downloadInProgress = false; setText($("save-status"), `${t("downloadError")}: ${progress.error || ""}`); renderLocalStatus(); }
         });

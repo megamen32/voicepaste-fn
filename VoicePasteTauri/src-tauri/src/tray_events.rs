@@ -234,13 +234,17 @@ pub fn handle_tray_event(app: &tauri::AppHandle<Wry>, event: &str) {
                 SttEngine::Remote => true,
                 SttEngine::Local => {
                     let config = settings.get();
-                    if config.local_model == local_transcriber::LOCAL_MODEL_PARAKEET_V3 {
+                    if local_transcriber::is_command_model(&config.local_model) {
                         config
                             .local_command
                             .as_deref()
                             .map(|command| !command.trim().is_empty())
-                            .unwrap_or_else(|| std::env::var("PARAKEET_ASR_COMMAND").is_ok())
-                            && local_transcriber::find_parakeet_model_dir().is_some()
+                            .unwrap_or_else(|| {
+                                std::env::var("LOCAL_ASR_COMMAND").is_ok()
+                                    || std::env::var("PARAKEET_ASR_COMMAND").is_ok()
+                            })
+                            && local_transcriber::find_command_model_dir(&config.local_model)
+                                .is_some()
                     } else {
                         LocalTranscriber::find_model_for(&config.local_model).is_some()
                     }

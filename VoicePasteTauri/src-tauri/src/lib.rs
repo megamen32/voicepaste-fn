@@ -171,11 +171,12 @@ fn make_retry_transcriber(config: &AppConfig) -> RetryTranscriber {
 }
 
 fn build_local_engine(config: &AppConfig) -> Option<Box<dyn TranscriptionService>> {
-    if config.local_model == local_transcriber::LOCAL_MODEL_PARAKEET_V3 {
-        let model_dir = local_transcriber::find_parakeet_model_dir()?;
+    if local_transcriber::is_command_model(&config.local_model) {
+        let model_dir = local_transcriber::find_command_model_dir(&config.local_model)?;
         let command = config
             .local_command
             .clone()
+            .or_else(|| std::env::var("LOCAL_ASR_COMMAND").ok())
             .or_else(|| std::env::var("PARAKEET_ASR_COMMAND").ok())
             .filter(|value| !value.trim().is_empty())?;
         return Some(Box::new(

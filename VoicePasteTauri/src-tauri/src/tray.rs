@@ -190,18 +190,18 @@ fn engine_menu(
     config: &crate::config::AppConfig,
     ui: UiLanguage,
 ) -> Result<Submenu<Wry>, String> {
-    let local_available = if config.local_model == crate::local_transcriber::LOCAL_MODEL_PARAKEET_V3
-    {
+    let local_available = if crate::local_transcriber::is_command_model(&config.local_model) {
         config
             .local_command
             .as_deref()
             .map(|command| !command.trim().is_empty())
             .unwrap_or_else(|| {
-                std::env::var("PARAKEET_ASR_COMMAND")
+                std::env::var("LOCAL_ASR_COMMAND")
+                    .or_else(|_| std::env::var("PARAKEET_ASR_COMMAND"))
                     .map(|command| !command.trim().is_empty())
                     .unwrap_or(false)
             })
-            && crate::local_transcriber::find_parakeet_model_dir().is_some()
+            && crate::local_transcriber::find_command_model_dir(&config.local_model).is_some()
     } else {
         crate::local_transcriber::LocalTranscriber::find_model_for(&config.local_model).is_some()
     };

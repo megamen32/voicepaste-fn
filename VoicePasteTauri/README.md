@@ -4,7 +4,7 @@ Voice transcription in any app: press the hotkey, speak, release — the text is
 
 ## Install
 
-Open the [v2.0.0 release](https://github.com/megamen32/voicepaste-fn/releases/tag/v2.0.0) and download the installer for your system:
+Open the [v2.0.1 release](https://github.com/megamen32/voicepaste-fn/releases/tag/v2.0.1) and download the installer for your system:
 
 - macOS — `.dmg`
 - Windows — `.msi` or `.exe`
