@@ -1,27 +1,18 @@
 # VoicePaste
 
-Voice transcription in any app: press the hotkey, speak, release — the text is inserted into the active field.
+Voice dictation for any app: press the hotkey, speak, release — VoicePaste transcribes your words and inserts them into the active field.
+
+![VoicePaste transcription history](../docs/images/voicepaste-history.jpg)
+
+## Built for a quiet workflow
+
+- local Whisper, platform speech, and OpenAI-compatible transcription endpoints;
+- local transcript history without stored audio;
+- Russian, English, Chinese, and automatic language selection;
+- optional follow-up automations after transcription.
 
 ## Install
 
-Open the [v2.0.1 release](https://github.com/megamen32/voicepaste-fn/releases/tag/v2.0.1) and download the installer for your system:
+Download the macOS, Windows, or Linux installer from the [v2.0.1 release](https://github.com/megamen32/voicepaste-fn/releases/tag/v2.0.1). On macOS, allow Microphone, Accessibility, and Input Monitoring after first launch.
 
-- macOS — `.dmg`
-- Windows — `.msi` or `.exe`
-- Linux — `.deb` or `.AppImage`
-
-On macOS, allow Microphone and Accessibility access after the first launch.
-
-## Use
-
-1. Launch VoicePaste.
-2. Hold the hotkey.
-3. Speak, then release the key.
-
-The transcript is inserted into the active app. Set the endpoint and API key in Settings.
-
-## Tested
-
-- macOS — Rust/Tauri production canary: PASS.
-- Windows — not tested in this session: remote SSH/RDP session unavailable.
-- Mac Mini — not tested in this session: SSH unavailable.
+For local models, setup, and development, see the [main README](../README.md).
