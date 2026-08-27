@@ -308,6 +308,10 @@ pub enum HotkeyKind {
     RightShift,
     /// Caps Lock
     CapsLock,
+    /// Windows/Linux-friendly recording shortcut.
+    AltSpace,
+    /// Windows/Linux-friendly recording shortcut.
+    ShiftSpace,
     /// F13 (external keyboards)
     F13,
     /// F14 (external keyboards)
@@ -325,6 +329,8 @@ impl HotkeyKind {
             HotkeyKind::RightCommand => "Right ⌘ Command",
             HotkeyKind::RightShift => "Right ⇧ Shift",
             HotkeyKind::CapsLock => "Caps Lock",
+            HotkeyKind::AltSpace => "Alt + Space",
+            HotkeyKind::ShiftSpace => "Shift + Space",
             HotkeyKind::F13 => "F13",
             HotkeyKind::F14 => "F14",
             HotkeyKind::F15 => "F15",
@@ -351,6 +357,8 @@ impl HotkeyKind {
             (HotkeyKind::CapsLock, UiLanguage::Ru) => "Caps Lock",
             (HotkeyKind::CapsLock, UiLanguage::Zh) => "Caps Lock",
             (HotkeyKind::CapsLock, _) => "Caps Lock",
+            (HotkeyKind::AltSpace, _) => "Alt + Space",
+            (HotkeyKind::ShiftSpace, _) => "Shift + Space",
             (HotkeyKind::F13, _) => "F13",
             (HotkeyKind::F14, _) => "F14",
             (HotkeyKind::F15, _) => "F15",
@@ -361,6 +369,14 @@ impl HotkeyKind {
     /// Note: Modifier-only keys are handled by the Swift helper on macOS,
     /// so this method only returns strings for non-modifier keys (F13-F15).
     pub fn shortcut_str(&self) -> &'static str {
+        // Modifier-only templates are implemented with the macOS event-tap.
+        // On Windows/Linux a blank shortcut makes registration fail silently;
+        // keep legacy configs usable with a visible, conflict-resistant
+        // fallback until the user selects a custom shortcut in Settings.
+        #[cfg(not(target_os = "macos"))]
+        if self.is_macos_only_modifier() {
+            return "CTRL+ALT+SPACE";
+        }
         match self {
             // Modifier-only keys use the Swift helper, not Tauri's global-shortcut
             HotkeyKind::Fn => "",
@@ -368,7 +384,14 @@ impl HotkeyKind {
             HotkeyKind::RightControl => "",
             HotkeyKind::RightCommand => "",
             HotkeyKind::RightShift => "",
+            // Caps Lock is a valid Windows/Linux global shortcut. On macOS it
+            // stays on the modifier monitor so its hold/release events work.
+            #[cfg(target_os = "macos")]
             HotkeyKind::CapsLock => "",
+            #[cfg(not(target_os = "macos"))]
+            HotkeyKind::CapsLock => "CAPSLOCK",
+            HotkeyKind::AltSpace => "ALT+SPACE",
+            HotkeyKind::ShiftSpace => "SHIFT+SPACE",
             // Regular function keys work with Tauri's global-shortcut plugin
             HotkeyKind::F13 => "F13",
             HotkeyKind::F14 => "F14",
@@ -378,7 +401,8 @@ impl HotkeyKind {
 
     /// All cases for iteration (matches macOS Swift CaseIterable).
     pub fn all_cases() -> Vec<HotkeyKind> {
-        vec![
+        #[cfg(target_os = "macos")]
+        return vec![
             HotkeyKind::Fn,
             HotkeyKind::RightOption,
             HotkeyKind::RightControl,
@@ -388,7 +412,30 @@ impl HotkeyKind {
             HotkeyKind::F13,
             HotkeyKind::F14,
             HotkeyKind::F15,
-        ]
+        ];
+        #[cfg(not(target_os = "macos"))]
+        return vec![
+            HotkeyKind::CapsLock,
+            HotkeyKind::AltSpace,
+            HotkeyKind::ShiftSpace,
+            HotkeyKind::F13,
+            HotkeyKind::F14,
+            HotkeyKind::F15,
+        ];
+    }
+
+    /// Templates which depend on the macOS CGEvent modifier monitor. Caps
+    /// Lock is intentionally excluded: Tauri registers it natively on
+    /// Windows and Linux.
+    pub fn is_macos_only_modifier(&self) -> bool {
+        matches!(
+            self,
+            HotkeyKind::Fn
+                | HotkeyKind::RightOption
+                | HotkeyKind::RightControl
+                | HotkeyKind::RightCommand
+                | HotkeyKind::RightShift
+        )
     }
 }
 
@@ -517,5 +564,29 @@ mod tests {
         );
         assert_eq!(UiLanguage::Ru.text(UiText::Settings), "Настройки");
         assert_eq!(UiLanguage::Zh.text(UiText::Settings), "设置");
+    }
+
+    #[test]
+    fn caps_lock_is_not_a_macos_only_template() {
+        assert!(!HotkeyKind::CapsLock.is_macos_only_modifier());
+    }
+
+    #[test]
+    fn alt_and_shift_templates_use_safe_space_chords() {
+        assert_eq!(HotkeyKind::AltSpace.shortcut_str(), "ALT+SPACE");
+        assert_eq!(HotkeyKind::ShiftSpace.shortcut_str(), "SHIFT+SPACE");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn caps_lock_keeps_the_macos_modifier_monitor() {
+        assert_eq!(HotkeyKind::CapsLock.shortcut_str(), "");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn caps_lock_registers_as_a_native_global_shortcut_off_macos() {
+        assert_eq!(HotkeyKind::CapsLock.shortcut_str(), "CAPSLOCK");
+        assert_eq!(HotkeyKind::Fn.shortcut_str(), "CTRL+ALT+SPACE");
     }
 }

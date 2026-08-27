@@ -60,7 +60,7 @@ async function probeOverlay(owner) {
 
 async function findTextElement(sky, app) {
     const state = await sky.get_app_state({ app, disableDiff: true });
-    const match = state.text.match(/^\s*(\d+) .*?\(settable, string\)/m);
+    const match = state.text.match(/^\s*(\d+) .*?\(settable(?:, string)?\)/m);
     if (!match) throw new Error(`editable text element not found in ${app} AX state`);
     return { state, elementIndex: Number(match[1]) };
 }
@@ -213,6 +213,18 @@ async function waitForText(sky, app, elementIndex, expected, timeoutMs = 20_000)
     throw new Error(`paste result not observed; element=${elementIndex}; AX=${lastText.slice(0, 1200)}`);
 }
 
+async function waitForNonEmptyText(sky, app, elementIndex, timeoutMs = 35_000) {
+    const deadline = Date.now() + timeoutMs;
+    let lastText = "";
+    while (Date.now() < deadline) {
+        const state = await sky.get_app_state({ app, disableDiff: true });
+        lastText = state.text;
+        if (lastText.trim().length > 0) return { state, lastText };
+        await sleep(250);
+    }
+    throw new Error(`no text was pasted within ${timeoutMs}ms; last=${JSON.stringify(lastText)}`);
+}
+
 export async function run({
     sky,
     implementation = "rust",
@@ -227,6 +239,9 @@ export async function run({
     hotkey = "fn",
     keyCode = hotkey === "f13" ? 105 : 63,
     fixtureWav,
+    expectedText,
+    engineOrder = ["remote"],
+    acceptAnyTranscript = false,
     verifyRealtimePipeline = false,
     emitEvidenceImage = true,
 } = {}) {
@@ -241,7 +256,7 @@ export async function run({
         implementation === "swift" ? "voicepaste-fn" : "voicepaste",
     );
     const helper = implementation === "rust" ? path.join(appPath, "Contents/MacOS/modifier_monitor") : null;
-    const expected = `VoicePaste Computer Use ${Date.now()}`;
+    const expected = expectedText ?? `VoicePaste Computer Use ${Date.now()}`;
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "voicepaste-cu-"));
     const evidenceDir = path.resolve(".agents/evidence/computer-use", `${Date.now()}-${implementation}`);
     await fs.mkdir(evidenceDir, { recursive: true });
@@ -271,7 +286,7 @@ export async function run({
         local_fallback: false,
         autostart: false,
         history_retention_days: 1,
-        engine_order: ["remote"],
+        engine_order: engineOrder,
         ui_language: "en",
     };
 
@@ -404,7 +419,9 @@ export async function run({
                 throw new Error(`final request is not the complete WAV: ${JSON.stringify(requests)}`);
             }
         }
-        const finalState = await waitForText(sky, targetApp, elementIndex, expected);
+        const finalState = acceptAnyTranscript
+            ? await waitForNonEmptyText(sky, targetApp, elementIndex)
+            : await waitForText(sky, targetApp, elementIndex, expected);
         evidence.final_ax = finalState.state.text.slice(0, 1600);
         evidence.overlay_result = await probeOverlay(implementation === "swift" ? "VoicePasteFn" : "VoicePaste");
         const finalOverlayLog = implementation === "rust"

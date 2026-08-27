@@ -51,9 +51,12 @@
         requestPermissions: "允许所需访问权限"
     });
 
+    const macOnlyHotkeys = new Set(["fn", "right_option", "right_control", "right_command", "right_shift"]);
+    const desktopOnlyHotkeys = new Set(["alt_space", "shift_space"]);
     const hotkeys = [
         ["fn", "Fn (Globe 🌐)"], ["right_option", "Right ⌥ Option"], ["right_control", "Right ⌃ Control"],
         ["right_command", "Right ⌘ Command"], ["right_shift", "Right ⇧ Shift"], ["caps_lock", "Caps Lock"],
+        ["alt_space", "Alt + Space"], ["shift_space", "Shift + Space"],
         ["f13", "F13"], ["f14", "F14"], ["f15", "F15"]
     ];
     const sectionCopy = {
@@ -121,7 +124,8 @@
     function fillHotkeys() {
         const select = $("hotkey");
         select.innerHTML = "";
-        hotkeys.forEach(([value, label]) => {
+        const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent);
+        hotkeys.filter(([value]) => isMac ? !desktopOnlyHotkeys.has(value) : !macOnlyHotkeys.has(value)).forEach(([value, label]) => {
             const option = document.createElement("option");
             option.value = value;
             option.textContent = label;
@@ -152,15 +156,16 @@
         $("parakeet-status").className = `badge ${parakeetReady ? "good" : ""}`;
         setText($("parakeet-runtime"), parakeetReady && !parakeetRuntimeReady ? t("commandMissing") : (parakeet.path || t("parakeetNote")));
         [
-            ["faster-whisper-large-v3", "faster-whisper", "Configure the local runner command in Advanced after downloading."],
-            ["gigaam-v3-e2e-rnnt", "gigaam", "Configure an ONNX-compatible local runner in Advanced after downloading."],
+        ["faster-whisper-large-v3", "faster-whisper", "Built-in isolated runtime: ready immediately after downloading."],
+            ["gigaam-v3-e2e-rnnt", "gigaam", "Built-in ONNX runtime: ready immediately after downloading."],
         ].forEach(([model, prefix, note]) => {
             const status = statuses[model] || {};
             const ready = status.model_ready === true;
             const runtimeReady = status.runtime_configured === true;
-            setText($(`${prefix}-status`), !ready ? t("notDownloaded") : (runtimeReady ? t("ready") : t("commandMissing")));
-            $(`${prefix}-status`).className = `badge ${ready ? "good" : ""}`;
-            setText($(`${prefix}-runtime`), ready && !runtimeReady ? t("commandMissing") : (status.path || note));
+            const runtimeMissing = model === "faster-whisper-large-v3" ? "Built-in runtime missing" : t("commandMissing");
+            setText($(`${prefix}-status`), !ready ? t("notDownloaded") : (runtimeReady ? t("ready") : runtimeMissing));
+            $(`${prefix}-status`).className = `badge ${ready && runtimeReady ? "good" : ""}`;
+            setText($(`${prefix}-runtime`), ready && !runtimeReady ? runtimeMissing : (status.path || note));
             $(`download-${prefix}`).hidden = ready;
             $(`download-${prefix}`).disabled = state.downloadInProgress;
             $(`select-${prefix}`).disabled = !ready || !runtimeReady;
@@ -242,6 +247,7 @@
     function render() {
         $("activation").value = state.activation_mode;
         $("hotkey").value = state.hotkey;
+        $("custom-hotkey").value = state.custom_hotkey || "";
         $("speech-language").value = state.language;
         $("recording-delay").value = state.recording_delay;
         $("preview-delay").value = state.hide_delay;
@@ -268,8 +274,13 @@
         ["remote", "local", "native"].forEach((engine) => {
             const checkbox = $(`engine-${engine}`);
             const available = availability[engine] !== false;
-            checkbox.disabled = !available;
-            checkbox.checked = available && (state.engine_order || []).includes(engine);
+            const selected = (state.engine_order || []).includes(engine);
+            // Native Speech starts out unavailable until macOS has answered its
+            // permission prompt.  Preserve an explicit user choice here so the
+            // subsequent “grant permissions” action can request Speech instead
+            // of silently removing Native from the saved fallback order.
+            checkbox.disabled = !available && !selected;
+            checkbox.checked = selected;
         });
         setText($("recording-delay-value"), `${Number(state.recording_delay).toFixed(1)} s`);
         setText($("preview-delay-value"), `${Number(state.hide_delay).toFixed(1)} s`);
@@ -321,6 +332,7 @@
             recording_delay: Number($("recording-delay").value),
             hide_delay: Number($("preview-delay").value),
             hotkey: $("hotkey").value,
+            custom_hotkey: $("custom-hotkey").value,
             activation_mode: $("activation").value,
             overlay_centered: $("overlay-centered").checked,
             wake_server_on_start: $("warmup").checked,
@@ -507,6 +519,19 @@
                 markDirty();
             });
         });
+        $("custom-hotkey").addEventListener("keydown", (event) => {
+            event.preventDefault();
+            const key = event.key.length === 1 ? event.key.toUpperCase() : event.key.toUpperCase();
+            if (["CONTROL", "SHIFT", "ALT", "META"].includes(key)) return;
+            const parts = [];
+            if (event.ctrlKey) parts.push("CTRL");
+            if (event.altKey) parts.push("ALT");
+            if (event.shiftKey) parts.push("SHIFT");
+            if (event.metaKey) parts.push("SUPER");
+            parts.push(key === " " ? "SPACE" : key);
+            $("custom-hotkey").value = parts.join("+");
+            markDirty();
+        });
         document.querySelectorAll(".engine-check").forEach((checkbox) => checkbox.addEventListener("change", () => {
             updateEngineSummary();
             markDirty();
@@ -521,6 +546,9 @@
                     "gigaam-v3-e2e-rnnt": "gigaam-status",
                 }[progress.model];
                 if (statusId) setText($(statusId), `${t("downloading")} ${progress.total ? Math.round((progress.downloaded / progress.total) * 100) : ""}%`);
+            }
+            if (progress.state === "installing_runtime" && progress.model === "faster-whisper-large-v3") {
+                setText($("faster-whisper-status"), "Installing built-in runtime…");
             }
             if (progress.state === "ready") { state.downloadInProgress = false; await load(); }
             if (progress.state === "error") { state.downloadInProgress = false; setText($("save-status"), `${t("downloadError")}: ${progress.error || ""}`); renderLocalStatus(); }

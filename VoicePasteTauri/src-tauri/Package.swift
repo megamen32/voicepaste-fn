@@ -10,6 +10,7 @@ let package = Package(
         .library(name: "ModifierMonitor", targets: ["ModifierMonitor"]),
         .executable(name: "modifier_monitor", targets: ["ModifierMonitorExec"]),
         .library(name: "NativeSTT", targets: ["NativeSTT"]),
+        .library(name: "NativeSTTBridge", type: .dynamic, targets: ["NativeSTTBridge"]),
         .executable(name: "native_stt", targets: ["NativeSTTExec"]),
     ],
     targets: [
@@ -25,6 +26,11 @@ let package = Package(
         .target(
             name: "NativeSTT",
             path: "Sources/NativeSTT"
+        ),
+        .target(
+            name: "NativeSTTBridge",
+            dependencies: ["NativeSTT"],
+            path: "Sources/NativeSTTBridge"
         ),
         .executableTarget(
             name: "NativeSTTExec",

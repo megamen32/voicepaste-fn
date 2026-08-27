@@ -30,35 +30,53 @@ impl HotkeyManager {
 
     /// Register (or re-register) the global shortcut based on current settings.
     pub fn register(&mut self, app: &AppHandle, kind: HotkeyKind) -> Result<(), String> {
+        self.register_with_custom(app, kind, None)
+    }
+
+    /// Register either a user-provided platform shortcut or a built-in
+    /// template. Custom shortcuts are deliberately handled by Tauri's global
+    /// shortcut backend on every platform, which is what Windows supports.
+    pub fn register_with_custom(
+        &mut self,
+        app: &AppHandle,
+        kind: HotkeyKind,
+        custom_hotkey: Option<&str>,
+    ) -> Result<(), String> {
         // Unregister previous shortcut
         self.unregister(app);
 
         // On macOS, for modifier-only keys, use the Swift helper
         #[cfg(target_os = "macos")]
-        if kind.needs_modifier_monitor() {
+        if custom_hotkey.is_none() && kind.needs_modifier_monitor() {
             return self.register_modifier_monitor(app, kind);
         }
 
         // For regular shortcuts (F13-F15), use Tauri's global-shortcut plugin
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-        let shortcut_str = kind.shortcut_str();
+        let shortcut_str = custom_hotkey.unwrap_or(kind.shortcut_str()).to_string();
+        if shortcut_str.is_empty() {
+            return Err("This hotkey template is macOS-only. Choose a custom shortcut such as CTRL+ALT+SPACE on Windows.".to_string());
+        }
 
+        let shortcut_for_callback = shortcut_str.clone();
         app.global_shortcut()
-            .on_shortcut(shortcut_str, move |app: &AppHandle, _shortcut, event| {
+            .on_shortcut(shortcut_str.as_str(), move |app: &AppHandle, _shortcut, event| {
                 use tauri_plugin_global_shortcut::ShortcutState;
                 match event.state {
                     ShortcutState::Pressed => {
                         let app_for_event = app.clone();
+                        let shortcut_for_log = shortcut_for_callback.clone();
                         let _ = app.run_on_main_thread(move || {
-                            log::info!("Hotkey pressed: {}", shortcut_str);
+                            log::info!("Hotkey pressed: {}", shortcut_for_log);
                             let _ = app_for_event.emit("hotkey-pressed", ());
                         });
                     }
                     ShortcutState::Released => {
                         let app_for_event = app.clone();
+                        let shortcut_for_log = shortcut_for_callback.clone();
                         let _ = app.run_on_main_thread(move || {
-                            log::info!("Hotkey released: {}", shortcut_str);
+                            log::info!("Hotkey released: {}", shortcut_for_log);
                             let _ = app_for_event.emit("hotkey-released", ());
                         });
                     }
@@ -66,7 +84,7 @@ impl HotkeyManager {
             })
             .map_err(|e| format!("Failed to register shortcut '{}': {}", shortcut_str, e))?;
 
-        self.registered_shortcut = Some(shortcut_str.to_string());
+        self.registered_shortcut = Some(shortcut_str.clone());
         log::info!("Registered global shortcut: {}", shortcut_str);
         Ok(())
     }
@@ -250,7 +268,7 @@ fn modifier_monitor_path() -> Result<std::path::PathBuf, String> {
 /// inspect the command-line compiler process instead of VoicePaste.app.
 #[cfg(target_os = "macos")]
 pub fn macos_permissions() -> Value {
-    modifier_monitor_path()
+    let mut permissions = modifier_monitor_path()
         .ok()
         .and_then(|path| Command::new(path).arg("--permissions").output().ok())
         .filter(|output| output.status.success())
@@ -262,7 +280,15 @@ pub fn macos_permissions() -> Value {
                 "accessibility": false,
                 "input_monitoring": false,
             })
-        })
+        });
+    if let Some(app_permissions) = crate::native_stt::app_permission_statuses() {
+        for name in ["microphone", "accessibility", "speech_recognition"] {
+            if let Some(value) = app_permissions[name].as_bool() {
+                permissions[name] = Value::Bool(value);
+            }
+        }
+    }
+    permissions
 }
 
 /// Ask macOS for permissions that have not yet been decided. Already denied
@@ -275,13 +301,11 @@ pub fn request_macos_permissions(include_speech: bool) -> Value {
         if include_speech {
             command.arg("--include-speech");
         }
-        if let Ok(output) = command.output() {
-            if output.status.success() {
-                if let Ok(permissions) = serde_json::from_slice(&output.stdout) {
-                    return permissions;
-                }
-            }
-        }
+        // macOS permission prompts can remain open indefinitely. Never wait
+        // for that helper from the Settings command: doing so freezes the UI
+        // exactly when the user needs to see and accept the prompt. The helper
+        // owns the request; callers refresh the status afterwards.
+        let _ = command.spawn();
     }
     macos_permissions()
 }
@@ -305,15 +329,7 @@ impl HotkeyKind {
     /// Check if this hotkey needs the modifier monitor on macOS.
     #[cfg(target_os = "macos")]
     pub fn needs_modifier_monitor(&self) -> bool {
-        matches!(
-            self,
-            HotkeyKind::Fn
-                | HotkeyKind::RightOption
-                | HotkeyKind::RightControl
-                | HotkeyKind::RightCommand
-                | HotkeyKind::RightShift
-                | HotkeyKind::CapsLock
-        )
+        self.is_macos_only_modifier() || matches!(self, HotkeyKind::CapsLock)
     }
 
     /// Convert to the string format expected by the Swift helper.

@@ -57,29 +57,27 @@ const FASTER_WHISPER_LARGE_V3_FILES: &[DownloadFile] = &[
         url: "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/tokenizer.json",
     },
     DownloadFile {
-        name: "vocabulary.txt",
-        url: "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/vocabulary.txt",
+        name: "vocabulary.json",
+        url: "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/vocabulary.json",
     },
 ];
 
 const GIGAAM_V3_E2E_RNNT_FILES: &[DownloadFile] = &[
     DownloadFile {
         name: "v3_e2e_rnnt_encoder.onnx",
-        url:
-            "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_rnnt_encoder.onnx",
+        url: "https://github.com/kpoxo6op/gigatype/releases/download/model-v3-e2e-rnnt/v3_e2e_rnnt_encoder.onnx",
     },
     DownloadFile {
         name: "v3_e2e_rnnt_decoder.onnx",
-        url:
-            "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_rnnt_decoder.onnx",
+        url: "https://github.com/kpoxo6op/gigatype/releases/download/model-v3-e2e-rnnt/v3_e2e_rnnt_decoder.onnx",
     },
     DownloadFile {
         name: "v3_e2e_rnnt_joint.onnx",
-        url: "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_rnnt_joint.onnx",
+        url: "https://github.com/kpoxo6op/gigatype/releases/download/model-v3-e2e-rnnt/v3_e2e_rnnt_joint.onnx",
     },
     DownloadFile {
-        name: "v3_e2e_rnnt_vocab.txt",
-        url: "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_rnnt_vocab.txt",
+        name: "tokenizer.model",
+        url: "https://github.com/kpoxo6op/gigatype/releases/download/model-v3-e2e-rnnt/tokenizer.model",
     },
 ];
 
@@ -210,28 +208,33 @@ pub fn download_default_model<F: FnMut(u64, Option<u64>)>(
 }
 
 pub fn is_command_model(model: &str) -> bool {
-    matches!(
-        model,
-        LOCAL_MODEL_PARAKEET_V3
-            | LOCAL_MODEL_FASTER_WHISPER_LARGE_V3
-            | LOCAL_MODEL_GIGAAM_V3_E2E_RNNT
-    )
+    matches!(model, LOCAL_MODEL_PARAKEET_V3)
 }
 
 pub fn command_model_dir(model: &str) -> Option<PathBuf> {
     let name = match model {
         LOCAL_MODEL_PARAKEET_V3 => PARAKEET_V3_MODEL_DIR_NAME,
         LOCAL_MODEL_FASTER_WHISPER_LARGE_V3 => FASTER_WHISPER_LARGE_V3_DIR_NAME,
-        LOCAL_MODEL_GIGAAM_V3_E2E_RNNT => GIGAAM_V3_E2E_RNNT_DIR_NAME,
         _ => return None,
     };
     Some(models_dir().join(name))
 }
 
+/// GigaAM is executed by VoicePaste's built-in ONNX runtime, not a user command.
+pub fn find_gigaam_model_dir() -> Option<PathBuf> {
+    let dir = models_dir().join(GIGAAM_V3_E2E_RNNT_DIR_NAME);
+    contains_files(&dir, GIGAAM_V3_E2E_RNNT_FILES).then_some(dir)
+}
+
+/// Faster-Whisper is executed by VoicePaste's built-in isolated runtime.
+pub fn find_faster_whisper_model_dir() -> Option<PathBuf> {
+    let dir = models_dir().join(FASTER_WHISPER_LARGE_V3_DIR_NAME);
+    contains_files(&dir, FASTER_WHISPER_LARGE_V3_FILES).then_some(dir)
+}
+
 fn command_model_files(model: &str) -> Option<&'static [DownloadFile]> {
     match model {
         LOCAL_MODEL_FASTER_WHISPER_LARGE_V3 => Some(FASTER_WHISPER_LARGE_V3_FILES),
-        LOCAL_MODEL_GIGAAM_V3_E2E_RNNT => Some(GIGAAM_V3_E2E_RNNT_FILES),
         _ => None,
     }
 }
@@ -296,6 +299,40 @@ pub fn download_command_model<F: FnMut(u64, Option<u64>)>(
         return Err(format!("{} files were downloaded incompletely", model));
     }
     Ok(destination)
+}
+
+pub fn download_gigaam_model<F: FnMut(u64, Option<u64>)>(
+    mut progress_cb: F,
+) -> Result<PathBuf, String> {
+    if let Some(existing) = find_gigaam_model_dir() {
+        return Ok(existing);
+    }
+    let destination = models_dir().join(GIGAAM_V3_E2E_RNNT_DIR_NAME);
+    std::fs::create_dir_all(&destination)
+        .map_err(|e| format!("Cannot create model directory: {e}"))?;
+    let files = GIGAAM_V3_E2E_RNNT_FILES;
+    let totals: Vec<Option<u64>> = files
+        .iter()
+        .map(|file| head_content_length(file.url))
+        .collect();
+    let total = totals
+        .iter()
+        .copied()
+        .collect::<Option<Vec<_>>>()
+        .map(|values| values.into_iter().sum());
+    let mut completed = 0_u64;
+    for file in files {
+        let path = destination.join(file.name);
+        let expected = head_content_length(file.url);
+        download_model_with_progress(file.url, &path, |downloaded| {
+            progress_cb(completed + downloaded, total)
+        })?;
+        completed += std::fs::metadata(&path)
+            .map(|meta| meta.len())
+            .unwrap_or(expected.unwrap_or(0));
+    }
+    find_gigaam_model_dir()
+        .ok_or_else(|| "GigaAM download completed but required files are missing".to_string())
 }
 
 pub fn parakeet_model_dir() -> PathBuf {
@@ -441,10 +478,10 @@ impl LocalTranscriber {
         Self::find_model_for(LOCAL_MODEL_WHISPER_BASE)
     }
 
-    /// Find the selected local model. Whisper models are native `.bin` files;
-    /// command models are resolved to directories by `find_command_model_dir`.
+    /// Find the selected native whisper.cpp model. Other providers have their
+    /// own directory-backed runtimes and must never accidentally select base.
     pub fn find_model_for(model: &str) -> Option<std::path::PathBuf> {
-        if is_command_model(model) {
+        if model != LOCAL_MODEL_WHISPER_BASE {
             return None;
         }
 
@@ -490,6 +527,24 @@ impl LocalTranscriber {
 
     /// Lightweight status for a selected provider.
     pub fn model_status_for(model: &str) -> ModelStatus {
+        if model == LOCAL_MODEL_FASTER_WHISPER_LARGE_V3 {
+            return match find_faster_whisper_model_dir() {
+                Some(path) => ModelStatus::Present {
+                    bytes: directory_size(&path),
+                    path,
+                },
+                None => ModelStatus::NotPresent,
+            };
+        }
+        if model == LOCAL_MODEL_GIGAAM_V3_E2E_RNNT {
+            return match find_gigaam_model_dir() {
+                Some(path) => ModelStatus::Present {
+                    bytes: directory_size(&path),
+                    path,
+                },
+                None => ModelStatus::NotPresent,
+            };
+        }
         if is_command_model(model) {
             return match find_command_model_dir(model) {
                 Some(path) => ModelStatus::Present {
@@ -683,11 +738,11 @@ mod tests {
     }
 
     #[test]
-    fn command_models_have_distinct_cross_platform_model_directories() {
+    fn downloadable_model_directories_are_distinct() {
         let faster = command_model_dir(LOCAL_MODEL_FASTER_WHISPER_LARGE_V3).unwrap();
-        let gigaam = command_model_dir(LOCAL_MODEL_GIGAAM_V3_E2E_RNNT).unwrap();
-        assert!(is_command_model(LOCAL_MODEL_FASTER_WHISPER_LARGE_V3));
-        assert!(is_command_model(LOCAL_MODEL_GIGAAM_V3_E2E_RNNT));
+        let gigaam = models_dir().join(GIGAAM_V3_E2E_RNNT_DIR_NAME);
+        assert!(!is_command_model(LOCAL_MODEL_FASTER_WHISPER_LARGE_V3));
+        assert!(!is_command_model(LOCAL_MODEL_GIGAAM_V3_E2E_RNNT));
         assert_ne!(faster, gigaam);
         assert_eq!(
             faster.file_name().and_then(|name| name.to_str()),
@@ -700,9 +755,8 @@ mod tests {
     }
 
     #[test]
-    fn command_models_are_not_mistaken_for_whisper_bin_files() {
+    fn external_command_models_are_not_mistaken_for_whisper_bin_files() {
         assert!(LocalTranscriber::find_model_for(LOCAL_MODEL_FASTER_WHISPER_LARGE_V3).is_none());
-        assert!(LocalTranscriber::find_model_for(LOCAL_MODEL_GIGAAM_V3_E2E_RNNT).is_none());
     }
 
     #[test]

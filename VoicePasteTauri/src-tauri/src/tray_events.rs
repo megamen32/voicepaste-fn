@@ -197,12 +197,17 @@ pub fn handle_tray_event(app: &tauri::AppHandle<Wry>, event: &str) {
                 "right_command" => HotkeyKind::RightCommand,
                 "right_shift" => HotkeyKind::RightShift,
                 "caps_lock" => HotkeyKind::CapsLock,
+                "alt_space" => HotkeyKind::AltSpace,
+                "shift_space" => HotkeyKind::ShiftSpace,
                 "f13" => HotkeyKind::F13,
                 "f14" => HotkeyKind::F14,
                 "f15" => HotkeyKind::F15,
                 _ => HotkeyKind::Fn,
             };
-            settings.update(|c| c.hotkey = kind);
+            settings.update(|c| {
+                c.hotkey = kind;
+                c.custom_hotkey = None;
+            });
             let st = app.state::<AppState>();
             let mut hotkey = st.hotkey.lock();
             if let Err(error) = hotkey.register(app, kind) {

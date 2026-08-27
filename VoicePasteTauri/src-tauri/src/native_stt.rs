@@ -68,6 +68,48 @@ use std::process::Command;
 /// offline, helper missing, etc.).
 #[cfg(target_os = "macos")]
 fn recognize(wav_path: &Path, locale: &str, helper: &Path) -> Result<String, String> {
+    if helper.extension().and_then(|value| value.to_str()) == Some("dylib") {
+        return unsafe {
+            let library = libloading::Library::new(helper)
+                .map_err(|error| format!("failed to load native Speech bridge: {error}"))?;
+            let transcribe: libloading::Symbol<
+                unsafe extern "C" fn(*const i8, *const i8) -> *mut i8,
+            > = library
+                .get(b"voicepaste_native_transcribe")
+                .map_err(|error| format!("native Speech bridge is incomplete: {error}"))?;
+            let free: libloading::Symbol<unsafe extern "C" fn(*mut i8)> = library
+                .get(b"voicepaste_native_free")
+                .map_err(|error| format!("native Speech bridge is incomplete: {error}"))?;
+            let wav = std::ffi::CString::new(wav_path.to_string_lossy().as_bytes())
+                .map_err(|_| "audio path contains a NUL byte".to_string())?;
+            let locale = std::ffi::CString::new(locale)
+                .map_err(|_| "locale contains a NUL byte".to_string())?;
+            let pointer = transcribe(wav.as_ptr(), locale.as_ptr());
+            if pointer.is_null() {
+                return Err("native Speech bridge returned no result".to_string());
+            }
+            let json = std::ffi::CStr::from_ptr(pointer)
+                .to_string_lossy()
+                .into_owned();
+            free(pointer);
+            let payload: serde_json::Value = serde_json::from_str(&json)
+                .map_err(|error| format!("native Speech bridge returned invalid JSON: {error}"))?;
+            if payload["type"] == "result" {
+                return payload["text"]
+                    .as_str()
+                    .map(str::trim)
+                    .map(str::to_string)
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| {
+                        "native Speech bridge returned an empty transcript".to_string()
+                    });
+            }
+            Err(format!(
+                "native Speech failed: {}",
+                payload["message"].as_str().unwrap_or("unknown error")
+            ))
+        };
+    }
     let output = Command::new(helper)
         .arg(wav_path)
         .arg(locale)
@@ -113,8 +155,10 @@ fn recognize(_wav_path: &Path, _locale: &str, _helper: &Path) -> Result<String, 
 /// Locate the Swift helper binary. The lookup mirrors the `modifier_monitor`
 /// pattern:
 ///
-/// 1. `Contents/MacOS/native_stt` next to the running exe (production bundle
-///    path via `externalBin`).
+/// 1. `Contents/Resources/VoicePasteNativeSTT.app/Contents/MacOS/native_stt`
+///    in the production bundle. Keeping the helper inside an app bundle gives
+///    Speech its own stable TCC identity instead of treating it as an unsigned
+///    command-line child process.
 /// 2. Bare `native_stt` on `PATH` (dev fallback).
 /// 3. `../Sources/NativeSTTExec/.build/release/native_stt` relative to
 ///    `CARGO_MANIFEST_DIR` (SwiftPM-built binary during dev).
@@ -127,9 +171,28 @@ fn recognize(_wav_path: &Path, _locale: &str, _helper: &Path) -> Result<String, 
 fn find_helper_binary() -> Result<PathBuf, String> {
     use std::env;
 
-    // 1) Production: next to the running exe (Contents/MacOS/).
+    // 1) Production: a Swift dynamic library loaded into the VoicePaste
+    // process. This preserves the app's TCC identity and Info.plist instead
+    // of making Speech treat a child executable as a separate unapproved app.
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
+            if let Some(contents) = dir.parent() {
+                let bridge = contents.join("Resources").join("NativeSTTBridge.dylib");
+                if bridge.exists() {
+                    return Ok(bridge);
+                }
+            }
+            let candidate = dir.parent().map(|contents| {
+                contents
+                    .join("Resources")
+                    .join("VoicePasteNativeSTT.app")
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("native_stt")
+            });
+            if let Some(candidate) = candidate.filter(|candidate| candidate.exists()) {
+                return Ok(candidate);
+            }
             let candidate = dir.join("native_stt");
             if candidate.exists() {
                 return Ok(candidate);
@@ -183,7 +246,93 @@ fn find_helper_binary() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn request_speech_permission() -> bool {
+    let Ok(helper) = find_helper_binary() else {
+        return false;
+    };
+    if helper.extension().and_then(|value| value.to_str()) == Some("dylib") {
+        return unsafe {
+            let Ok(library) = libloading::Library::new(&helper) else {
+                return false;
+            };
+            let Ok(request) =
+                library.get::<unsafe extern "C" fn() -> i32>(b"voicepaste_native_request_speech")
+            else {
+                return false;
+            };
+            let _ = request();
+            true
+        };
+    }
+    Command::new(helper)
+        .arg("--request-permission")
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Ask for every permission that must belong to the VoicePaste process, not a
+/// child helper. The calls run off the UI thread because macOS owns prompt
+/// delivery and may wait for a person to respond.
+#[cfg(target_os = "macos")]
+pub fn request_app_permissions() {
+    let Ok(helper) = find_helper_binary() else {
+        return;
+    };
+    if helper.extension().and_then(|value| value.to_str()) != Some("dylib") {
+        return;
+    }
+    unsafe {
+        let Ok(library) = libloading::Library::new(&helper) else {
+            return;
+        };
+        for symbol in [b"voicepaste_native_request_accessibility".as_slice(), b"voicepaste_native_request_microphone".as_slice()] {
+            if let Ok(request) = library.get::<unsafe extern "C" fn() -> i32>(symbol) {
+                let _ = request();
+            }
+        }
+    }
+}
+
+/// Read TCC status as VoicePaste itself. `modifier_monitor` is kept only for
+/// Input Monitoring; using it for microphone/accessibility falsely reports a
+/// separately signed helper instead of the actual app the user enabled.
+#[cfg(target_os = "macos")]
+pub fn app_permission_statuses() -> Option<serde_json::Value> {
+    let helper = find_helper_binary().ok()?;
+    if helper.extension().and_then(|value| value.to_str()) != Some("dylib") {
+        return None;
+    }
+    unsafe {
+        let library = libloading::Library::new(helper).ok()?;
+        let read = |name: &[u8]| -> Option<bool> {
+            let status = library.get::<unsafe extern "C" fn() -> i32>(name).ok()?;
+            Some(status() == 1)
+        };
+        Some(serde_json::json!({
+            "microphone": read(b"voicepaste_native_microphone_status"),
+            "accessibility": read(b"voicepaste_native_accessibility_status"),
+            "speech_recognition": read(b"voicepaste_native_speech_status"),
+        }))
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
 fn speech_authorized(helper: &Path) -> bool {
+    if helper.extension().and_then(|value| value.to_str()) == Some("dylib") {
+        return unsafe {
+            let Ok(library) = libloading::Library::new(helper) else {
+                return false;
+            };
+            let Ok(status) =
+                library.get::<unsafe extern "C" fn() -> i32>(b"voicepaste_native_speech_status")
+            else {
+                return false;
+            };
+            status() == 1
+        };
+    }
     let output = match Command::new(helper).arg("--permissions").output() {
         Ok(output) => output,
         Err(error) => {
@@ -255,9 +404,11 @@ impl NativeSttService {
     /// On non-macOS, this is always `false` (cascade skips the tier).
     #[cfg(target_os = "macos")]
     pub fn is_available() -> bool {
-        find_helper_binary()
-            .map(|helper| speech_authorized(&helper))
-            .unwrap_or(false)
+        // Loading Speech merely to paint Settings can block during macOS's
+        // first authorization transition. Availability means the in-process
+        // bridge is packaged; the actual authorization is requested on use
+        // and reported separately by the permission flow.
+        find_helper_binary().is_ok()
     }
 
     #[cfg(not(target_os = "macos"))]

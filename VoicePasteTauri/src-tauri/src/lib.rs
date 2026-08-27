@@ -3,6 +3,8 @@ pub mod audio_recorder;
 pub mod automation;
 pub mod autostart_manager;
 pub mod config;
+pub mod faster_whisper;
+pub mod gigaam;
 pub mod history;
 pub mod hotkey;
 pub mod live_preview;
@@ -171,6 +173,20 @@ fn make_retry_transcriber(config: &AppConfig) -> RetryTranscriber {
 }
 
 fn build_local_engine(config: &AppConfig) -> Option<Box<dyn TranscriptionService>> {
+    if config.local_model == local_transcriber::LOCAL_MODEL_FASTER_WHISPER_LARGE_V3 {
+        let dir = local_transcriber::find_faster_whisper_model_dir()?;
+        return faster_whisper::FasterWhisperService::load(dir)
+            .map(|service| Box::new(service) as Box<dyn TranscriptionService>)
+            .map_err(|error| log::warn!("Faster-Whisper is unavailable: {error}"))
+            .ok();
+    }
+    if config.local_model == local_transcriber::LOCAL_MODEL_GIGAAM_V3_E2E_RNNT {
+        let dir = local_transcriber::find_gigaam_model_dir()?;
+        return gigaam::GigaAmService::load(dir)
+            .map(|service| Box::new(service) as Box<dyn TranscriptionService>)
+            .map_err(|error| log::warn!("GigaAM is unavailable: {error}"))
+            .ok();
+    }
     if local_transcriber::is_command_model(&config.local_model) {
         let model_dir = local_transcriber::find_command_model_dir(&config.local_model)?;
         let command = config
@@ -808,7 +824,11 @@ pub fn run() {
             let settings = AppSettings::global().get();
             let state = app.state::<AppState>();
             let mut hotkey = state.hotkey.lock();
-            if let Err(error) = hotkey.register(&handle, settings.hotkey) {
+            if let Err(error) = hotkey.register_with_custom(
+                &handle,
+                settings.hotkey,
+                settings.custom_hotkey.as_deref(),
+            ) {
                 log::error!("Hotkey registration failed: {}", error);
                 // The overlay used to receive this event while still hidden,
                 // and its CSS hid the error text as well. Show a real visible

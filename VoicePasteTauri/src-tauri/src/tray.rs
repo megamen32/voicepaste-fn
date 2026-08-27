@@ -472,6 +472,8 @@ fn hotkey_id(kind: HotkeyKind) -> &'static str {
         HotkeyKind::RightCommand => "right_command",
         HotkeyKind::RightShift => "right_shift",
         HotkeyKind::CapsLock => "caps_lock",
+        HotkeyKind::AltSpace => "alt_space",
+        HotkeyKind::ShiftSpace => "shift_space",
         HotkeyKind::F13 => "f13",
         HotkeyKind::F14 => "f14",
         HotkeyKind::F15 => "f15",

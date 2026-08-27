@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 pub fn check_permissions() -> Value {
     #[cfg(target_os = "macos")]
     {
-        crate::hotkey::macos_permissions()
+        return crate::hotkey::macos_permissions();
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -88,19 +88,31 @@ pub fn request_permissions(app: AppHandle<Wry>) -> Result<Value, String> {
     // Native fallback so the button cannot look successful while Apple Speech
     // is still unavailable.
     let include_speech = config.engine_order.contains(&SttEngine::Native);
-    let permissions = crate::hotkey::request_macos_permissions(include_speech);
-
+    // Speech is requested by the in-process Swift bridge below. The modifier
+    // monitor is a separate executable and must never be asked for Speech:
+    // macOS would attribute that request to the helper and can terminate it.
+    let _ = crate::hotkey::request_macos_permissions(false);
     #[cfg(target_os = "macos")]
-    if (config.hotkey.needs_modifier_monitor() || config.automation.requires_fn_control_monitor())
-        && permissions["input_monitoring"].as_bool() == Some(true)
     {
-        let state = app.state::<crate::AppState>();
-        let mut hotkey = state.hotkey.lock();
-        hotkey.register(&app, config.hotkey)?;
-        hotkey.register_automation(&app, config.automation.requires_fn_control_monitor())?;
+        crate::native_stt::request_app_permissions();
+        if include_speech {
+            let _ = crate::native_stt::request_speech_permission();
+        }
+        let permissions = check_permissions();
+        if (config.hotkey.needs_modifier_monitor()
+            || config.automation.requires_fn_control_monitor())
+            && permissions["input_monitoring"].as_bool() == Some(true)
+        {
+            let state = app.state::<crate::AppState>();
+            let mut hotkey = state.hotkey.lock();
+            hotkey.register(&app, config.hotkey)?;
+            hotkey.register_automation(&app, config.automation.requires_fn_control_monitor())?;
+        }
+        return Ok(permissions);
     }
 
-    Ok(permissions)
+    #[cfg(not(target_os = "macos"))]
+    Ok(check_permissions())
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -119,6 +131,7 @@ pub struct SettingsPatch {
     recording_delay: Option<f64>,
     hide_delay: Option<f64>,
     hotkey: Option<HotkeyKind>,
+    custom_hotkey: Option<String>,
     activation_mode: Option<ActivationMode>,
     overlay_centered: Option<bool>,
     wake_server_on_start: Option<bool>,
@@ -193,6 +206,9 @@ impl AutomationPatch {
 }
 
 fn local_command_configured(config: &AppConfig, model: &str) -> bool {
+    if model == local_transcriber::LOCAL_MODEL_FASTER_WHISPER_LARGE_V3 {
+        return crate::faster_whisper::is_ready();
+    }
     config
         .local_command
         .as_deref()
@@ -282,6 +298,7 @@ pub fn get_settings() -> Result<Value, String> {
         "recording_delay": config.recording_delay_clamped(),
         "hide_delay": config.hide_delay_clamped(),
         "hotkey": config.hotkey,
+        "custom_hotkey": config.custom_hotkey,
         "activation_mode": config.activation_mode,
         "overlay_centered": config.overlay_centered,
         "wake_server_on_start": config.wake_server_on_start,
@@ -354,6 +371,7 @@ pub fn refresh_remote_models_cache() -> Vec<String> {
 /// Apply a partial settings update from the full Settings window.
 #[tauri::command]
 pub fn save_settings(app: AppHandle<Wry>, patch: SettingsPatch) -> Result<Value, String> {
+    let custom_hotkey_changed = patch.custom_hotkey.is_some();
     let current = AppSettings::global().get();
     if let Some(local_model) = patch.local_model.as_deref() {
         if ![
@@ -469,6 +487,10 @@ pub fn save_settings(app: AppHandle<Wry>, patch: SettingsPatch) -> Result<Value,
         if let Some(value) = patch.hotkey {
             config.hotkey = value;
         }
+        if let Some(value) = patch.custom_hotkey {
+            let value = value.trim().to_ascii_uppercase();
+            config.custom_hotkey = (!value.is_empty()).then_some(value);
+        }
         if let Some(value) = patch.activation_mode {
             config.activation_mode = value;
         }
@@ -500,12 +522,14 @@ pub fn save_settings(app: AppHandle<Wry>, patch: SettingsPatch) -> Result<Value,
         }
     });
 
-    if hotkey_changed.is_some() || patch.automation.is_some() {
+    if hotkey_changed.is_some() || custom_hotkey_changed || patch.automation.is_some() {
         let config = AppSettings::global().get();
         let state = app.state::<crate::AppState>();
         let mut hotkey = state.hotkey.lock();
         if let Some(kind) = hotkey_changed {
-            hotkey.register(&app, kind)?;
+            hotkey.register_with_custom(&app, kind, config.custom_hotkey.as_deref())?;
+        } else if custom_hotkey_changed {
+            hotkey.register_with_custom(&app, config.hotkey, config.custom_hotkey.as_deref())?;
         }
         hotkey.register_automation(&app, config.automation.requires_fn_control_monitor())?;
     }
@@ -557,6 +581,34 @@ pub fn download_local_model(app: AppHandle<Wry>, model: Option<String>) -> Resul
                     }),
                 );
             })
+        } else if model == local_transcriber::LOCAL_MODEL_GIGAAM_V3_E2E_RNNT {
+            local_transcriber::download_gigaam_model(|downloaded, total| {
+                let _ = app.emit(
+                    "local-model-progress",
+                    serde_json::json!({
+                        "state": "downloading", "model": model_for_event.clone(),
+                        "downloaded": downloaded, "total": total
+                    }),
+                );
+            })
+        } else if model == local_transcriber::LOCAL_MODEL_FASTER_WHISPER_LARGE_V3 {
+            local_transcriber::download_command_model(&model, |downloaded, total| {
+                let _ = app.emit(
+                    "local-model-progress",
+                    serde_json::json!({
+                        "state": "downloading", "model": model_for_event.clone(),
+                        "downloaded": downloaded, "total": total
+                    }),
+                );
+            })
+            .map(|_| {
+                let _ = app.emit(
+                    "local-model-progress",
+                    serde_json::json!({"state": "installing_runtime", "model": model_for_event}),
+                );
+            })
+            .and_then(|_| crate::faster_whisper::ensure_runtime())
+            .map(|_| std::path::PathBuf::new())
         } else if local_transcriber::is_command_model(&model) {
             local_transcriber::download_command_model(&model, |downloaded, total| {
                 let _ = app.emit(
@@ -637,9 +689,25 @@ pub fn open_model_page() -> Result<(), String> {
 #[tauri::command]
 pub fn open_permissions() -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy")
-        .spawn();
+    let result = {
+        // Reveal the installed app so it can be dragged into the permission
+        // list through the + button in Accessibility/Input Monitoring.
+        let app_bundle = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent()?.parent()?.parent().map(Path::to_path_buf));
+        if let Some(app_bundle) =
+            app_bundle.filter(|path| path.extension().is_some_and(|ext| ext == "app"))
+        {
+            std::process::Command::new("open")
+                .args(["-R"])
+                .arg(app_bundle)
+                .spawn()
+                .map_err(|e| format!("failed to reveal VoicePaste in Finder: {e}"))?;
+        }
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy")
+            .spawn()
+    };
     #[cfg(target_os = "windows")]
     let result = std::process::Command::new("cmd")
         .args(["/C", "start", "", "ms-settings:privacy-microphone"])

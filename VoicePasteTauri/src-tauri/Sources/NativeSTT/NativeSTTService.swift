@@ -99,19 +99,7 @@ public final class NativeSTTService {
         }
         rec.defaultTaskHint = .dictation
 
-        // 3) Build the request.
-        let request = SFSpeechURLRecognitionRequest(url: URL(fileURLWithPath: wavPath))
-        request.shouldReportPartialResults = false
-        request.taskHint = .dictation
-        if rec.supportsOnDeviceRecognition {
-            // Prefer on-device to keep the user's audio off Apple's servers
-            // (and to keep the helper working offline). SFSpeechRecognizer
-            // silently falls back to server-side if on-device isn't available
-            // for the locale.
-            request.requiresOnDeviceRecognition = true
-        }
-
-        // 4) Read the file and decode it via AVAudioFile. This is a fast
+        // 3) Read the file and decode it via AVAudioFile. This is a fast
         //    pre-flight check: a corrupted WAV throws here with a clear
         //    message instead of triggering a generic `kAFAssistantErrorDomain`
         //    inside Speech. The recognizer will re-read the file via the
@@ -137,9 +125,31 @@ public final class NativeSTTService {
             channels: 1,
             interleaved: false
         )!
-        // Decode to verify the file is valid; result is unused (URL request
-        // re-reads the file).
-        _ = try? convert(file: audioFile, to: targetFormat)
+        let normalizedBuffer = try convert(file: audioFile, to: targetFormat)
+        let normalizedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voicepaste-native-(UUID().uuidString).wav")
+        do {
+            let normalized = try AVAudioFile(
+                forWriting: normalizedURL,
+                settings: targetFormat.settings,
+                commonFormat: .pcmFormatFloat32,
+                interleaved: false
+            )
+            try normalized.write(from: normalizedBuffer)
+        } catch {
+            throw RecognitionError.audioConversionFailed(error.localizedDescription)
+        }
+        defer { try? FileManager.default.removeItem(at: normalizedURL) }
+
+        // 4) Submit the normalized file, not the original source WAV. Speech
+        // accepts URL requests but is far less tolerant of unusual channel
+        // layouts/rates than AVFoundation's decoder.
+        let request = SFSpeechURLRecognitionRequest(url: normalizedURL)
+        request.shouldReportPartialResults = false
+        request.taskHint = .dictation
+        // Do not force `requiresOnDeviceRecognition`: setting it to true
+        // prohibits Apple's server recognizer. Apple may choose on-device
+        // recognition when it is ready.
 
         // 5) Run the recognition task. SFSpeechRecognitionTask is callback-
         //    based, so we wrap it in a continuation.

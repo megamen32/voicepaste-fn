@@ -56,6 +56,11 @@ pub struct AppConfig {
     pub recording_delay: f64,
     pub hide_delay: f64,
     pub hotkey: HotkeyKind,
+    /// User-defined global shortcut (for example `CTRL+ALT+SPACE`).  Used on
+    /// Windows and Linux where modifier-only macOS templates are not valid
+    /// global shortcuts.
+    #[serde(default)]
+    pub custom_hotkey: Option<String>,
     pub activation_mode: ActivationMode,
     pub overlay_centered: bool,
     pub wake_server_on_start: bool,
@@ -106,6 +111,7 @@ impl Default for AppConfig {
             recording_delay: 0.20,
             hide_delay: 0.8,
             hotkey: HotkeyKind::default(),
+            custom_hotkey: None,
             activation_mode: ActivationMode::default(),
             overlay_centered: false,
             wake_server_on_start: true,

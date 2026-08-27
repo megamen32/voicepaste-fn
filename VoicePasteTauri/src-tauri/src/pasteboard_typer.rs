@@ -65,6 +65,10 @@ impl PasteboardTyper {
 
     #[cfg(target_os = "macos")]
     fn paste_macos(&self, text: &str, target_pid: Option<i32>) -> Result<(), String> {
+        if let Some(bridge_path) = macos_native_bridge_path() {
+            return paste_with_macos_bridge(&bridge_path, text, target_pid);
+        }
+
         let helper_path = macos_modifier_monitor_path();
         if helper_path.exists() {
             return paste_with_macos_helper(&helper_path, text, target_pid);
@@ -217,6 +221,41 @@ impl PasteboardTyper {
                 "xdotool paste failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ))
+        }
+    }
+}
+
+/// The native bridge is loaded into the VoicePaste process, so its
+/// accessibility permission is the app's permission rather than a child
+/// helper's transient identity.
+#[cfg(target_os = "macos")]
+fn macos_native_bridge_path() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent()?.parent().map(|contents| contents.join("Resources").join("NativeSTTBridge.dylib")))
+        .filter(|path| path.exists())
+}
+
+#[cfg(target_os = "macos")]
+fn paste_with_macos_bridge(
+    bridge_path: &std::path::Path,
+    text: &str,
+    target_pid: Option<i32>,
+) -> Result<(), String> {
+    let value = std::ffi::CString::new(text)
+        .map_err(|_| "Text to paste contains a NUL byte".to_string())?;
+    unsafe {
+        let library = libloading::Library::new(bridge_path)
+            .map_err(|error| format!("Failed to load native macOS bridge: {error}"))?;
+        let paste: libloading::Symbol<unsafe extern "C" fn(*const i8, i32) -> i32> = library
+            .get(b"voicepaste_native_paste")
+            .map_err(|error| format!("Native macOS bridge is incomplete: {error}"))?;
+        match paste(value.as_ptr(), target_pid.unwrap_or(0)) {
+            0 => Ok(()),
+            2 => Err("Native macOS paste received empty text".to_string()),
+            3 => Err("Native macOS paste could not write to the clipboard".to_string()),
+            4 => Err("Accessibility permission is required to paste into another app".to_string()),
+            code => Err(format!("Native macOS paste failed with status {code}")),
         }
     }
 }

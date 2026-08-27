@@ -22,6 +22,10 @@ if CommandLine.arguments.contains("--check-permission") {
 }
 
 if CommandLine.arguments.contains("--paste") {
+    guard accessibilityTrusted(prompt: false) else {
+        fputs("Accessibility permission is required to paste into another app\n", stderr)
+        exit(4)
+    }
     let input = FileHandle.standardInput.readDataToEndOfFile()
     guard let text = String(data: input, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
           !text.isEmpty else {

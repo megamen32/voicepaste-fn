@@ -29,11 +29,11 @@ jobs:
           - name: macOS arm64
             os: macos-14
             rust-target: aarch64-apple-darwin
-            bundle: dmg,app
+            bundle: app
           - name: macOS x64
             os: macos-13
             rust-target: x86_64-apple-darwin
-            bundle: dmg,app
+            bundle: app
           - name: Windows x64
             os: windows-2022
             rust-target: x86_64-pc-windows-msvc
@@ -79,6 +79,16 @@ jobs:
       - name: Build installer bundle
         working-directory: VoicePasteTauri/src-tauri
         run: cargo tauri build --target ${{ matrix.rust-target }} --bundles ${{ matrix.bundle }}
+
+      - name: Create macOS drag-and-drop DMG
+        if: runner.os == 'macOS'
+        working-directory: VoicePasteTauri/src-tauri
+        shell: bash
+        run: |
+          app_path="$(find target/${{ matrix.rust-target }}/release/bundle/macos -maxdepth 1 -name 'VoicePaste.app' -type d -print -quit)"
+          test -n "$app_path"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Contents/Info.plist")"
+          bash ../../scripts/create-drag-install-dmg.sh "$app_path" "target/${{ matrix.rust-target }}/release/bundle/dmg/VoicePaste_${version}_${{ matrix.rust-target }}.dmg"
 
       - name: Collect installers
         shell: bash
