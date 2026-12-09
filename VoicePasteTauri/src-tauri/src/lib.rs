@@ -35,7 +35,7 @@ use recording_queue::RecordingAction;
 use settings_commands::{
     clear_history, download_local_model, get_history, get_settings, open_model_page,
     open_models_folder, open_permissions, open_settings, refresh_remote_models,
-    request_permissions, save_settings,
+    request_permissions, reset_accessibility_permission, save_settings,
 };
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -957,6 +957,7 @@ pub fn run() {
             open_model_page,
             open_permissions,
             request_permissions,
+            reset_accessibility_permission,
             initialize_ui_language,
             show_dialog,
             hide_dialog,

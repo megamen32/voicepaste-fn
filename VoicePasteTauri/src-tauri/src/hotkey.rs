@@ -263,24 +263,27 @@ fn modifier_monitor_path() -> Result<std::path::PathBuf, String> {
     Ok(std::path::PathBuf::from("modifier_monitor"))
 }
 
-/// Read TCC permissions from the bundled helper itself. It has the same
-/// signed app identity that owns the event tap; using `swift -e` here would
-/// inspect the command-line compiler process instead of VoicePaste.app.
+/// Permissions are split by owner. Input Monitoring belongs to the event-tap
+/// helper (`modifier_monitor`); Microphone, Speech and Accessibility belong to
+/// the app process through `NativeSTTBridge.dylib`. Asking the helper about
+/// the app's permissions reports a separately signed executable that the user
+/// never enabled, which is exactly how a granted switch looked "not granted".
 #[cfg(target_os = "macos")]
 pub fn macos_permissions() -> Value {
-    let mut permissions = modifier_monitor_path()
+    let input_monitoring = modifier_monitor_path()
         .ok()
         .and_then(|path| Command::new(path).arg("--permissions").output().ok())
         .filter(|output| output.status.success())
-        .and_then(|output| serde_json::from_slice(&output.stdout).ok())
-        .unwrap_or_else(|| {
-            serde_json::json!({
-                "microphone": false,
-                "speech_recognition": false,
-                "accessibility": false,
-                "input_monitoring": false,
-            })
-        });
+        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+        .and_then(|value| value["input_monitoring"].as_bool())
+        .unwrap_or(false);
+
+    let mut permissions = serde_json::json!({
+        "microphone": false,
+        "speech_recognition": false,
+        "accessibility": false,
+        "input_monitoring": input_monitoring,
+    });
     if let Some(app_permissions) = crate::native_stt::app_permission_statuses() {
         for name in ["microphone", "accessibility", "speech_recognition"] {
             if let Some(value) = app_permissions[name].as_bool() {
@@ -291,27 +294,22 @@ pub fn macos_permissions() -> Value {
     permissions
 }
 
-/// Ask macOS for permissions that have not yet been decided. Already denied
-/// permissions remain denied; macOS then directs the user to System Settings.
+/// Ask macOS for the one permission the helper owns. App-level Microphone,
+/// Speech and Accessibility are requested in-process by
+/// `native_stt::request_app_permissions`.
 #[cfg(target_os = "macos")]
-pub fn request_macos_permissions(include_speech: bool) -> Value {
+pub fn request_macos_permissions() -> Value {
     if let Ok(path) = modifier_monitor_path() {
-        let mut command = Command::new(path);
-        command.arg("--request-permissions");
-        if include_speech {
-            command.arg("--include-speech");
-        }
-        // macOS permission prompts can remain open indefinitely. Never wait
-        // for that helper from the Settings command: doing so freezes the UI
-        // exactly when the user needs to see and accept the prompt. The helper
-        // owns the request; callers refresh the status afterwards.
-        let _ = command.spawn();
+        // Spawn without waiting: the prompt can stay open indefinitely, and
+        // blocking here would freeze the Settings UI exactly when the user
+        // needs to see and accept it. Callers refresh the status afterwards.
+        let _ = Command::new(path).arg("--request-permissions").spawn();
     }
     macos_permissions()
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn request_macos_permissions(_include_speech: bool) -> Value {
+pub fn request_macos_permissions() -> Value {
     serde_json::json!({
         "microphone": true,
         "speech_recognition": true,
@@ -322,7 +320,7 @@ pub fn request_macos_permissions(_include_speech: bool) -> Value {
 
 #[cfg(not(target_os = "macos"))]
 pub fn macos_permissions() -> Value {
-    request_macos_permissions(false)
+    request_macos_permissions()
 }
 
 impl HotkeyKind {

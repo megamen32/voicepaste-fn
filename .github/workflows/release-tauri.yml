@@ -67,8 +67,11 @@ jobs:
         run: |
           swift build --product modifier_monitor -c release
           swift build --product native_stt -c release
-          cp "$(find .build -path '*/release/modifier_monitor' -type f | head -1)" modifier_monitor-${{ matrix.rust-target }}
-          cp "$(find .build -path '*/release/native_stt' -type f | head -1)" native_stt-${{ matrix.rust-target }}
+          swift build --product NativeSTTBridge -c release
+          bin_dir="$(swift build -c release --show-bin-path)"
+          cp "$bin_dir/modifier_monitor" "modifier_monitor-${{ matrix.rust-target }}"
+          cp "$bin_dir/native_stt" "native_stt-${{ matrix.rust-target }}"
+          cp "$bin_dir/libNativeSTTBridge.dylib" NativeSTTBridge.dylib
 
       - name: Disable macOS-only helpers on non-macOS bundles
         if: runner.os != 'macOS'

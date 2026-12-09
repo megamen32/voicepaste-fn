@@ -78,8 +78,11 @@ pub fn permissions_missing(config: &AppConfig, permissions: &Value) -> bool {
 /// Request every macOS permission that is necessary for the selected engine,
 /// then restart the modifier monitor so an Input Monitoring grant is applied
 /// without requiring an app restart.
-/// The bundled helper calls the native APIs under VoicePaste's app identity;
-/// it never relies on a developer-machine `swift -e` process.
+/// Each permission is requested by the process that owns it: Input Monitoring
+/// by `modifier_monitor`, Microphone/Accessibility/Speech in-process through
+/// `NativeSTTBridge.dylib`. TCC records the requesting identity, so asking a
+/// bare helper about the app's permissions creates an entry the user never
+/// enabled in System Settings.
 #[tauri::command]
 pub fn request_permissions(app: AppHandle<Wry>) -> Result<Value, String> {
     let config = AppSettings::global().get();
@@ -88,10 +91,11 @@ pub fn request_permissions(app: AppHandle<Wry>) -> Result<Value, String> {
     // Native fallback so the button cannot look successful while Apple Speech
     // is still unavailable.
     let include_speech = config.engine_order.contains(&SttEngine::Native);
-    // Speech is requested by the in-process Swift bridge below. The modifier
-    // monitor is a separate executable and must never be asked for Speech:
-    // macOS would attribute that request to the helper and can terminate it.
-    let _ = crate::hotkey::request_macos_permissions(false);
+    // Speech and the app-level permissions are requested by the in-process
+    // Swift bridge below. The modifier monitor owns only Input Monitoring;
+    // asking it for the rest would attribute them to the helper instead of
+    // VoicePaste.app.
+    let _ = crate::hotkey::request_macos_permissions();
     #[cfg(target_os = "macos")]
     {
         crate::native_stt::request_app_permissions();
@@ -112,6 +116,43 @@ pub fn request_permissions(app: AppHandle<Wry>) -> Result<Value, String> {
     }
 
     #[cfg(not(target_os = "macos"))]
+    Ok(check_permissions())
+}
+
+/// Drop a stale Accessibility entry for this app. macOS stores the grant
+/// against the exact signed binary, so an app that was replaced after the
+/// switch was flipped keeps showing "enabled" while every check fails.
+/// `tccutil reset` removes only VoicePaste's entry; the immediate request then
+/// registers the running build and lets the user flip the switch once.
+#[tauri::command]
+pub fn reset_accessibility_permission(app: AppHandle<Wry>) -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let identifier = app.config().identifier.clone();
+        match std::process::Command::new("tccutil")
+            .args(["reset", "Accessibility", &identifier])
+            .status()
+        {
+            Ok(status) if status.success() => {
+                log::info!("Reset stale Accessibility grant for {}", identifier);
+            }
+            Ok(status) => {
+                log::warn!(
+                    "tccutil reset Accessibility {} exited with {}",
+                    identifier,
+                    status
+                );
+            }
+            Err(error) => {
+                return Err(format!("failed to reset Accessibility permission: {error}"));
+            }
+        }
+        crate::native_stt::request_app_permissions();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+    }
     Ok(check_permissions())
 }
 

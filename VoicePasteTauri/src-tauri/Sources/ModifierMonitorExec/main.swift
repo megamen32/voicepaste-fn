@@ -2,8 +2,6 @@ import Foundation
 import CoreGraphics
 import ApplicationServices
 import AppKit
-import AVFoundation
-import Speech
 import ModifierMonitor
 
 // MARK: - Event tap plumbing (thin wrapper around ModifierMonitorCore)
@@ -84,45 +82,24 @@ final class TapRunner {
 
 // MARK: - CLI entry
 
+/// The monitor is a bare executable, not VoicePaste.app. TCC tracks it under
+/// its own identity, so its Microphone and Accessibility answers describe the
+/// helper, not the app the user enabled in System Settings. Report only the
+/// one permission this process really owns: Input Monitoring for its event tap.
 private func printPermissions() {
     let values: [String: Bool] = [
-        "microphone": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-        "speech_recognition": SFSpeechRecognizer.authorizationStatus() == .authorized,
-        "accessibility": AXIsProcessTrusted(),
         "input_monitoring": CGPreflightListenEventAccess(),
     ]
     let data = try! JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
     print(String(decoding: data, as: UTF8.self))
 }
 
-private func waitFor(_ start: (@escaping (Bool) -> Void) -> Void) {
-    let semaphore = DispatchSemaphore(value: 0)
-    start { _ in semaphore.signal() }
-    _ = semaphore.wait(timeout: .now() + 90)
-}
-
-private func requestPermissions(includeSpeech: Bool) {
-    if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-        waitFor { complete in
-            AVCaptureDevice.requestAccess(for: .audio, completionHandler: complete)
-        }
-    }
-
-    if includeSpeech && SFSpeechRecognizer.authorizationStatus() == .notDetermined {
-        waitFor { complete in
-            SFSpeechRecognizer.requestAuthorization { status in
-                complete(status == .authorized)
-            }
-        }
-    }
-
+/// Microphone, Speech and Accessibility belong to the app process
+/// (`NativeSTTBridge.dylib` in VoicePaste.app). Asking from this helper would
+/// create a second, helper-scoped TCC entry that the app can never match.
+private func requestPermissions() {
     if !CGPreflightListenEventAccess() {
         _ = CGRequestListenEventAccess()
-    }
-
-    if !AXIsProcessTrusted() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
     }
 
     printPermissions()
@@ -203,7 +180,9 @@ if arguments.first == "--permissions" {
     exit(0)
 }
 if arguments.first == "--request-permissions" {
-    requestPermissions(includeSpeech: arguments.contains("--include-speech"))
+    // Kept as a separate entry point because the Rust side spawns it. It now
+    // requests only Input Monitoring: the app process owns everything else.
+    requestPermissions()
     exit(0)
 }
 if arguments.first == "--paste" {

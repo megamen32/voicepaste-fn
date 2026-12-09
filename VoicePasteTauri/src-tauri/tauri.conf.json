@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicegui/nicegui/main/tauri/tauri.conf.json",
   "productName": "VoicePaste",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "identifier": "com.bezrabotnyi.voicepaste",
   "build": {
     "frontendDist": "../src",
@@ -81,6 +81,7 @@
       "native_stt"
     ],
     "macOS": {
+      "signingIdentity": "-",
       "infoPlist": "Info.plist"
     }
   }

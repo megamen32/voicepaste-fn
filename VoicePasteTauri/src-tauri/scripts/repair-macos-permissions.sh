@@ -20,7 +20,7 @@ pkill -TERM -f "$APP_PATH/Contents/MacOS/voicepaste" 2>/dev/null || true
 pkill -TERM -f "$APP_PATH/Contents/MacOS/modifier_monitor" 2>/dev/null || true
 
 # Reset failures are non-fatal: macOS versions expose different service names.
-for service in Microphone Accessibility ListenEvent; do
+for service in Microphone SpeechRecognition Accessibility ListenEvent; do
   tccutil reset "$service" "$BUNDLE_ID" 2>/dev/null || true
 done
 

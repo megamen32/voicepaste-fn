@@ -191,7 +191,10 @@
         setText($("speech-permission"), requirements.speech_recognition
             ? (permissions.speech_recognition ? t("granted") : t("notGranted"))
             : t("notRequired"));
-        $("request-permissions").hidden = state.permission_setup_required !== true;
+        const setupRequired = state.permission_setup_required === true;
+        $("request-permissions").hidden = !setupRequired;
+        $("reset-permissions").hidden = !setupRequired;
+        $("reset-accessibility-hint").hidden = !setupRequired;
     }
 
     function updateEngineSummary() {
@@ -481,6 +484,19 @@
         }
     }
 
+    async function resetAccessibility() {
+        $("reset-permissions").disabled = true;
+        try {
+            await invoke("reset_accessibility_permission");
+            state = await invoke("get_settings");
+            render();
+        } catch (error) {
+            setText($("save-status"), `${t("saveFailed")}: ${error}`);
+        } finally {
+            $("reset-permissions").disabled = false;
+        }
+    }
+
     async function init() {
         fillHotkeys();
         await listen("history-changed", () => loadHistory());
@@ -510,6 +526,7 @@
         $("refresh-remote-models").addEventListener("click", refreshModels);
         $("refresh-permissions").addEventListener("click", refreshPermissions);
         $("request-permissions").addEventListener("click", requestPermissions);
+        $("reset-permissions").addEventListener("click", resetAccessibility);
         $("open-permissions").addEventListener("click", () => invoke("open_permissions"));
         document.querySelectorAll(".section input, .section select, .section textarea").forEach((element) => {
             if (element.classList.contains("engine-check")) return;
