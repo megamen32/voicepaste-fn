@@ -124,7 +124,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/voicepaste-assets"
-          find VoicePasteTauri/src-tauri/target -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} "$RUNNER_TEMP/voicepaste-assets/" \;
+          # Only Tauri's own bundle output: the AppImage bundler downloads
+          # linuxdeploy helper AppImages into target/, and those are tooling,
+          # not installers.
+          find "VoicePasteTauri/src-tauri/target/${{ matrix.rust-target }}/release/bundle" -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} "$RUNNER_TEMP/voicepaste-assets/" \;
           test -n "$(find "$RUNNER_TEMP/voicepaste-assets" -type f -print -quit)"
 
       - name: Upload platform installers
