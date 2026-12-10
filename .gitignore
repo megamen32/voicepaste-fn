@@ -40,3 +40,6 @@ VoicePasteTauri/src-tauri/graphify-out/
 # git-private2public refuses to publish if either of those two is tracked.
 .gitpublic/replace
 .gitpublic/scan
+
+# Python bytecode from Tests/ helpers
+__pycache__/
