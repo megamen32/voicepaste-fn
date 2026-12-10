@@ -774,11 +774,19 @@ fn save_to_ring_buffer(source: &PathBuf) -> PathBuf {
     dest
 }
 
+/// VoicePaste lives in the menu bar. Accessory activation also lets the
+/// overlay join another app's fullscreen Space; a regular app's windows stay
+/// behind it regardless of window level or collection behavior.
+#[cfg(target_os = "macos")]
+fn macos_activation_policy() -> tauri::ActivationPolicy {
+    tauri::ActivationPolicy::Accessory
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let log_file = std::sync::Arc::new(init_logging());
 
-    tauri::Builder::default()
+    let mut app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -968,8 +976,18 @@ pub fn run() {
             stop_record_mode,
             copy_to_clipboard,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running VoicePaste");
+        .build(tauri::generate_context!())
+        .expect("error while building VoicePaste");
+
+    // Set before the event loop starts. Tao applies the activation policy when
+    // the application finishes launching, and Tauri creates the configured
+    // windows only after that; a window created while the app is still
+    // `Regular` never joins a foreign fullscreen Space, even if the policy
+    // changes to accessory later.
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(macos_activation_policy());
+
+    app.run(|_app, _event| {});
 }
 
 #[cfg(test)]
@@ -993,6 +1011,20 @@ mod cascade_wiring_tests {
             Ok(Some(SttEngine::Local))
         );
         assert!(retry_engine_from_ui(Some("cascade")).is_err());
+    }
+
+    /// Reproduced on macOS 15: with a regular activation policy the overlay
+    /// reports `onActiveSpace=false` and never appears while another app is
+    /// fullscreen, regardless of level or collection behavior, even when the
+    /// policy changes to accessory after the window was created. Accessory
+    /// activation from launch puts it in that Space.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn voicepaste_runs_as_a_menu_bar_app_so_the_overlay_can_join_fullscreen() {
+        assert!(matches!(
+            macos_activation_policy(),
+            tauri::ActivationPolicy::Accessory
+        ));
     }
 
     #[test]

@@ -13,7 +13,11 @@ use tauri::{Emitter, Manager, Wry};
 pub fn show_dialog(app: tauri::AppHandle<Wry>) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("overlay") {
         let _ = window.set_size(tauri::LogicalSize::new(360u32, 200u32));
-        let _ = window.set_always_on_top(true);
+        // Tauri's always-on-top flag only applies the floating level, which
+        // stays behind another app's fullscreen Space. Keep the dialog on the
+        // overlay's level and collection behavior instead; showing it still
+        // makes it key so the buttons can be clicked.
+        crate::overlay::configure_macos_overlay(&window);
         let _ = window.set_focus();
         let _ = window.show();
     }

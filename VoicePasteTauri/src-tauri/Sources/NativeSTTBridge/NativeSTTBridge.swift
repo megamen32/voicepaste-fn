@@ -96,7 +96,32 @@ public func voicepaste_native_paste(
     pasteboard.clearContents()
     guard pasteboard.setString(text, forType: .string) else { return 3 }
 
-    usleep(80_000)
+    // The app that owned focus when recording started must be frontmost before
+    // Cmd+V is posted: an inactive app silently drops it. The overlay no longer
+    // activates VoicePaste, so this is normally already true and the wait is a
+    // no-op; activating here covers a target the person switched away from
+    // while transcription ran. Paste anyway when activation cannot be
+    // confirmed — postToPid still addresses the intended app.
+    if targetPID > 0, let target = NSRunningApplication(processIdentifier: pid_t(targetPID)) {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid_t(targetPID) {
+            if #available(macOS 14.0, *) {
+                target.activate()
+            } else {
+                target.activate(options: [.activateIgnoringOtherApps])
+            }
+            let deadline = Date().addingTimeInterval(0.5)
+            while Date() < deadline,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier != pid_t(targetPID) {
+                usleep(25_000)
+            }
+        }
+        // Let the focused editor restore its first responder before the paste
+        // keystroke. TextEdit is ready in ~80 ms; Electron apps are not.
+        usleep(150_000)
+    } else {
+        usleep(80_000)
+    }
+
     let source = CGEventSource(stateID: .combinedSessionState)
     let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true)
     let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)

@@ -37,17 +37,12 @@ impl OverlayManager {
                 log::error!("failed to size recording overlay: {}", error);
             }
             configure_macos_overlay(&window);
-            if let Err(error) = window.set_always_on_top(true) {
-                log::error!("failed to pin recording overlay: {}", error);
-            }
             position_window_on_main(&window, centered);
             let _ = app.emit(
                 "overlay-state",
                 serde_json::json!({"state": "recording", "text": ""}),
             );
-            if let Err(error) = window.show() {
-                log::error!("failed to show recording overlay: {}", error);
-            }
+            present_overlay_window(&window);
         });
     }
 
@@ -102,6 +97,7 @@ impl OverlayManager {
     }
 
     pub fn hide(&self) {
+        record_test_overlay_state("hidden", 0, 0);
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || {
             if let Some(window) = app.get_webview_window("overlay") {
@@ -138,12 +134,7 @@ impl OverlayManager {
         let _ = self.app.run_on_main_thread(move || {
             if let Some(window) = app.get_webview_window("overlay") {
                 configure_macos_overlay(&window);
-                if let Err(error) = window.set_always_on_top(true) {
-                    log::error!("failed to pin overlay: {}", error);
-                }
-                if let Err(error) = window.show() {
-                    log::error!("failed to show overlay: {}", error);
-                }
+                present_overlay_window(&window);
             }
         });
     }
@@ -315,24 +306,59 @@ pub(crate) fn calculate_overlay_position(
 /// fullscreen Space. Tauri's always-on-top flag alone only applies to the
 /// current Space on macOS.
 #[cfg(target_os = "macos")]
-fn configure_macos_overlay(window: &WebviewWindow) {
+pub(crate) fn macos_overlay_behavior() -> objc2_app_kit::NSWindowCollectionBehavior {
+    use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+    Behavior::CanJoinAllSpaces
+        | Behavior::FullScreenAuxiliary
+        | Behavior::Stationary
+        | Behavior::IgnoresCycle
+}
+
+/// Window level for the overlay. It has to outrank a native fullscreen window,
+/// which AppKit draws in its own Space above ordinary floating windows.
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_overlay_level() -> objc2_app_kit::NSWindowLevel {
+    objc2_app_kit::NSScreenSaverWindowLevel
+}
+
+/// Show the overlay without making it key. Tauri's `show()` calls
+/// `makeKeyAndOrderFront`, which activates VoicePaste and takes keyboard focus
+/// from the app being dictated into: the pasted Cmd+V is then dropped until
+/// focus returns, and clicks land on the indicator.
+fn present_overlay_window(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(native_handle) = window.ns_window() else {
+            return;
+        };
+        unsafe {
+            let native_window: &objc2_app_kit::NSWindow = &*native_handle.cast();
+            native_window.orderFrontRegardless();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Err(error) = window.show() {
+            log::error!("failed to show overlay: {}", error);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn configure_macos_overlay(window: &WebviewWindow) {
     let Ok(native_handle) = window.ns_window() else {
         return;
     };
     unsafe {
         let native_window: &objc2_app_kit::NSWindow = &*native_handle.cast();
-        let behavior = native_window.collectionBehavior()
-            | objc2_app_kit::NSWindowCollectionBehavior::CanJoinAllSpaces
-            | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary
-            | objc2_app_kit::NSWindowCollectionBehavior::CanJoinAllApplications;
-        native_window.setCollectionBehavior(behavior);
-        native_window.setLevel(objc2_app_kit::NSStatusWindowLevel);
+        native_window.setCollectionBehavior(macos_overlay_behavior());
+        native_window.setLevel(macos_overlay_level());
         native_window.setHidesOnDeactivate(false);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn configure_macos_overlay(_window: &WebviewWindow) {}
+pub(crate) fn configure_macos_overlay(_window: &WebviewWindow) {}
 
 /// Get current cursor position using native APIs (fast, no subprocess).
 fn get_cursor_position() -> Option<(i32, i32)> {
@@ -399,6 +425,26 @@ fn get_cursor_position() -> Option<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::{calculate_overlay_position, preview_size};
+
+    /// A window at the floating level stays on the desktop Space, which is why
+    /// the recording indicator was invisible while another app owned a
+    /// fullscreen Space.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn overlay_window_outranks_a_native_fullscreen_space() {
+        use super::{macos_overlay_behavior, macos_overlay_level};
+        use objc2_app_kit::{NSMainMenuWindowLevel, NSScreenSaverWindowLevel, NSWindowCollectionBehavior};
+
+        assert!(
+            macos_overlay_level() >= NSScreenSaverWindowLevel,
+            "overlay level {} must outrank the fullscreen Space",
+            macos_overlay_level()
+        );
+        assert!(macos_overlay_level() > NSMainMenuWindowLevel);
+        let behavior = macos_overlay_behavior();
+        assert!(behavior.contains(NSWindowCollectionBehavior::CanJoinAllSpaces));
+        assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
+    }
 
     #[test]
     fn preview_stays_compact_for_short_transcript() {

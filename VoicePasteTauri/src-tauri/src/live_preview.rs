@@ -2,13 +2,13 @@
 //!
 //! The recorder exposes absolute sample cursors. Every sample is therefore
 //! inspected at most once, and only completed speech chunks are sent to STT.
-//! Chunk text updates the preview and clipboard, but never injects Cmd/Ctrl+V;
-//! insertion remains the responsibility of the later full-file pass.
+//! Chunk text updates the overlay preview only. Insertion and the clipboard
+//! belong to the later full-file pass, so a live draft can never replace what
+//! the person has copied or arrive as a premature paste.
 
 use crate::audio_recorder::PreviewSnapshot;
 use crate::config::AppConfig;
 use crate::overlay::OverlayManager;
-use crate::pasteboard_typer::PasteboardTyper;
 use crate::{make_cascade_transcriber, AppState};
 use hound::WavSpec;
 use std::collections::VecDeque;
@@ -198,11 +198,9 @@ fn transcribe_chunk(
         append_chunk(&mut preview, &text);
         preview.clone()
     };
-    if let Err(error) = PasteboardTyper::new().copy(&draft) {
-        log::warn!("Could not copy live draft to clipboard: {}", error);
-    } else {
-        log::info!("Copied live draft to clipboard without inserting it");
-    }
+    // Display only. The clipboard belongs to the final delivery: copying each
+    // phrase overwrote whatever the person had copied while still speaking and
+    // looked like a paste happening mid-recording.
     OverlayManager::new(app.clone()).show_preview(&draft);
 }
 
@@ -470,5 +468,19 @@ mod tests {
         append_chunk(&mut draft, "первая фраза");
         append_chunk(&mut draft, "вторая фраза");
         assert_eq!(draft, "первая фраза вторая фраза");
+    }
+
+    /// Live drafts are display-only. Copying each phrase replaced whatever the
+    /// person had copied and looked like a paste happening mid-recording.
+    #[test]
+    fn live_preview_never_writes_the_clipboard() {
+        let source = include_str!("live_preview.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        for forbidden in ["PasteboardTyper", "set_clipboard", "pbcopy"] {
+            assert!(
+                !production.contains(forbidden),
+                "live preview must not touch the clipboard, found `{forbidden}`"
+            );
+        }
     }
 }
