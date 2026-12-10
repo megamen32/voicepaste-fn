@@ -22,6 +22,10 @@ env:
 jobs:
   build:
     name: Build ${{ matrix.name }}
+    # A retired or missing runner label must fail the job, not park it for
+    # hours: `macos-13` was removed, and an unlabelled queued job used to
+    # block the publish job for the whole 8-hour ceiling.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -29,10 +33,14 @@ jobs:
           - name: macOS arm64
             os: macos-14
             rust-target: aarch64-apple-darwin
+            swift-arch: arm64
             bundle: app
+          # Intel macOS is cross-built on the arm64 runner: GitHub retired the
+          # macos-13 image, so an os: macos-13 job never receives a runner.
           - name: macOS x64
-            os: macos-13
+            os: macos-14
             rust-target: x86_64-apple-darwin
+            swift-arch: x86_64
             bundle: app
           - name: Windows x64
             os: windows-2022
@@ -64,11 +72,13 @@ jobs:
       - name: Build macOS helper binaries
         if: runner.os == 'macOS'
         working-directory: VoicePasteTauri/src-tauri
+        env:
+          SWIFT_ARCH: ${{ matrix.swift-arch }}
         run: |
-          swift build --product modifier_monitor -c release
-          swift build --product native_stt -c release
-          swift build --product NativeSTTBridge -c release
-          bin_dir="$(swift build -c release --show-bin-path)"
+          swift build --arch "$SWIFT_ARCH" --product modifier_monitor -c release
+          swift build --arch "$SWIFT_ARCH" --product native_stt -c release
+          swift build --arch "$SWIFT_ARCH" --product NativeSTTBridge -c release
+          bin_dir="$(swift build --arch "$SWIFT_ARCH" -c release --show-bin-path)"
           cp "$bin_dir/modifier_monitor" "modifier_monitor-${{ matrix.rust-target }}"
           cp "$bin_dir/native_stt" "native_stt-${{ matrix.rust-target }}"
           cp "$bin_dir/libNativeSTTBridge.dylib" NativeSTTBridge.dylib
@@ -81,7 +91,22 @@ jobs:
 
       - name: Build installer bundle
         working-directory: VoicePasteTauri/src-tauri
-        run: cargo tauri build --target ${{ matrix.rust-target }} --bundles ${{ matrix.bundle }}
+        run: cargo tauri build --target ${{ matrix.rust-target }} --bundles ${{ matrix.bundle }} --config '{"bundle":{"macOS":{"signingIdentity":null}}}'
+
+      # Tauri's own ad-hoc signing assumes every nested binary already carries a
+      # linker signature. That holds for arm64 but not for x86_64, where ld
+      # leaves binaries unsigned and codesign fails on the first nested one.
+      # Sign the finished bundle here instead: nested code first, then the app.
+      - name: Sign macOS bundle ad-hoc
+        if: runner.os == 'macOS'
+        working-directory: VoicePasteTauri/src-tauri
+        shell: bash
+        env:
+          VOICEPASTE_SIGN_IDENTITY: "-"
+        run: |
+          app_path="$(find target/${{ matrix.rust-target }}/release/bundle/macos -maxdepth 1 -name 'VoicePaste.app' -type d -print -quit)"
+          test -n "$app_path"
+          bash ../../scripts/sign-local-macos-ad-hoc.sh "$app_path"
 
       - name: Create macOS drag-and-drop DMG
         if: runner.os == 'macOS'
@@ -110,25 +135,35 @@ jobs:
   publish:
     name: Publish one GitHub Release
     needs: build
+    # Keep shipping the platforms that did build: a single broken matrix entry
+    # must not discard the other installers.
+    if: always()
+    timeout-minutes: 20
     runs-on: ubuntu-22.04
     steps:
-      - name: Download all platform installers
+      - name: Download available installers
         uses: actions/download-artifact@v4
         with:
           pattern: VoicePaste-*
           path: release-assets
           merge-multiple: true
 
-      - name: Publish exactly one release with all installers
+      - name: Publish or extend the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cat > release-notes.md <<'EOF'
-          VoicePaste ${{ env.RELEASE_TAG }}.
-
-          Download the installer for macOS, Windows, or Ubuntu. Press the hotkey, speak, and release: the transcript is inserted into the active field.
-          EOF
-          gh release delete "${{ env.RELEASE_TAG }}" --yes 2>/dev/null || true
-          gh release create "${{ env.RELEASE_TAG }}" release-assets/* \
-            --title "VoicePaste ${{ env.RELEASE_TAG }}" \
-            --notes-file release-notes.md
+          mapfile -t assets < <(find release-assets -type f | sort)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "No installers were produced; every matrix entry failed." >&2
+            exit 1
+          fi
+          printf 'Publishing: %s\n' "${assets[@]##*/}"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            # An existing release carries hand-written notes and title. Adding
+            # assets must not replace them, so never delete and recreate it.
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --title "VoicePaste $RELEASE_TAG" --generate-notes
+          fi
+          gh release view "$RELEASE_TAG" --json assets -q '.assets[].name'
