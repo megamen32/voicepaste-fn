@@ -31,16 +31,18 @@ jobs:
       matrix:
         include:
           - name: macOS arm64
-            os: macos-14
+            os: macos-15
             rust-target: aarch64-apple-darwin
             swift-arch: arm64
+            asset-arch: aarch64
             bundle: app
           # Intel macOS is cross-built on the arm64 runner: GitHub retired the
           # macos-13 image, so an os: macos-13 job never receives a runner.
           - name: macOS x64
-            os: macos-14
+            os: macos-15
             rust-target: x86_64-apple-darwin
             swift-arch: x86_64
+            asset-arch: x64
             bundle: app
           - name: Windows x64
             os: windows-2022
@@ -116,7 +118,7 @@ jobs:
           app_path="$(find target/${{ matrix.rust-target }}/release/bundle/macos -maxdepth 1 -name 'VoicePaste.app' -type d -print -quit)"
           test -n "$app_path"
           version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Contents/Info.plist")"
-          bash ../../scripts/create-drag-install-dmg.sh "$app_path" "target/${{ matrix.rust-target }}/release/bundle/dmg/VoicePaste_${version}_${{ matrix.rust-target }}.dmg"
+          bash ../../scripts/create-drag-install-dmg.sh "$app_path" "target/${{ matrix.rust-target }}/release/bundle/dmg/VoicePaste_${version}_${{ matrix.asset-arch }}.dmg"
 
       - name: Collect installers
         shell: bash
@@ -158,12 +160,12 @@ jobs:
             exit 1
           fi
           printf 'Publishing: %s\n' "${assets[@]##*/}"
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # An existing release carries hand-written notes and title. Adding
             # assets must not replace them, so never delete and recreate it.
-            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            gh release upload "$RELEASE_TAG" "${assets[@]}" -R "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" \
+            gh release create "$RELEASE_TAG" "${assets[@]}" -R "$GITHUB_REPOSITORY" \
               --title "VoicePaste $RELEASE_TAG" --generate-notes
           fi
-          gh release view "$RELEASE_TAG" --json assets -q '.assets[].name'
+          gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name'

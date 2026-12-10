@@ -26,7 +26,6 @@ build/
 # Rust / Tauri
 VoicePasteTauri/src-tauri/target/
 VoicePasteTauri/src-tauri/gen/
-VoicePasteTauri/src-tauri/Cargo.lock
 
 # Local agent state and generated code-graph indexes
 .agents/evidence/
